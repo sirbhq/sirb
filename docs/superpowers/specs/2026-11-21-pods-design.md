@@ -1,4 +1,4 @@
-# pods: design
+# sirb: design
 
 Status: draft for review · 2026-11-21 · Glossary: [`CONTEXT.md`](../../../CONTEXT.md) · Decisions: [`docs/adr/`](../../adr/)
 
@@ -11,7 +11,7 @@ Developers now run many AI coding agents in parallel (Claude Code, Codex, Gemini
 1. **Too many Agents to manage.** Keeping track of what each one is doing, which needs input, and what it produced is hard.
 2. **The laptop runs out.** Each Agent needs ~2–4 GB of memory plus disk for its own copy of the code; a laptop tops out at a handful.
 
-pods is one CLI that solves both: a herdr-style terminal dashboard for many Agents, **plus** the ability to treat the laptop and any added servers as one expandable **Fleet**. You configure it once; pods decides where each new Agent runs, gets the code there, runs it, and brings the work back as a branch on your laptop.
+sirb is one CLI that solves both: a herdr-style terminal dashboard for many Agents, **plus** the ability to treat the laptop and any added servers as one expandable **Fleet**. You configure it once; sirb decides where each new Agent runs, gets the code there, runs it, and brings the work back as a branch on your laptop.
 
 The author is the first user (daily, on their own Mac, SSH servers and cloud accounts). The product is public: anyone can download it, connect their own machines and cloud accounts, and use it.
 
@@ -26,18 +26,18 @@ The author is the first user (daily, on their own Mac, SSH servers and cloud acc
 
 ## 3. Non-goals (at launch)
 
-- **Managed Machines** (servers provided by pods itself): later, paid.
+- **Managed Machines** (servers provided by sirb itself): later, paid.
 - GPU clouds / local models: coding Agents don't need GPUs (the model runs at the provider).
 - Moving a running Agent between Machines.
 - Windows as the Local Machine (Mac and Linux only at launch).
-- Calling model APIs directly; pods launches Agent CLIs, which own their models.
+- Calling model APIs directly; sirb launches Agent CLIs, which own their models.
 - Team / multi-user features.
 
 ## 4. Anti-goals (failure even if it "works")
 
 - A forgotten Cloud Machine billing the user overnight.
 - Provider Logins or `.env` secrets left lying on servers, or shared between users.
-- The user's laptop becoming sluggish because pods packed it full.
+- The user's laptop becoming sluggish because sirb packed it full.
 - Agent work getting lost (a Cloud Machine deleted before its Result Branch was fetched).
 - Hidden referral links or any spend the user didn't approve.
 
@@ -46,7 +46,7 @@ The author is the first user (daily, on their own Mac, SSH servers and cloud acc
 - Open source, Apache-2.0 (ADR-0003).
 - Written in Go; a single binary that also runs as the **Machine Helper** on remote Machines (ADR-0001).
 - Remote Machines: Linux or macOS, amd64 or arm64.
-- Each user brings their own Provider Logins and cloud accounts; pods stays within the Agent CLI providers' terms by never pooling credentials.
+- Each user brings their own Provider Logins and cloud accounts; sirb stays within the Agent CLI providers' terms by never pooling credentials.
 - Everything listed in §2 ships in the public launch. Internal testing happens in waves (§13).
 
 ## 6. Approaches considered
@@ -65,22 +65,22 @@ The author is the first user (daily, on their own Mac, SSH servers and cloud acc
 
 ### 7.1 Components
 
-- **`pods` CLI + dashboard** (Local Machine): commands and TUI. Both are thin clients of the local background server below.
-- **Local background server** (`pods server`, Local Machine; *Claude's call*): like herdr's server. Started automatically by the first `pods` command, optional auto-start at login (launchd/systemd). Owns Placement, Provider Login access, git transport, cloud calls, Result Branch fetching, desktop notifications, spend tracking and delete timers, so all of these keep working when the dashboard is closed (`q` detaches). CLI commands and `--json` output talk to it over a local socket.
-- **Machine Helper** (`pods helper`, on every Machine including local): runs Agents in tmux sessions, reports Usage and Agent State, runs Setup, watches Idle time on Cloud Machines and stops the Machine itself.
+- **`sirb` CLI + dashboard** (Local Machine): commands and TUI. Both are thin clients of the local background server below.
+- **Local background server** (`sirb server`, Local Machine; *Claude's call*): like herdr's server. Started automatically by the first `sirb` command, optional auto-start at login (launchd/systemd). Owns Placement, Provider Login access, git transport, cloud calls, Result Branch fetching, desktop notifications, spend tracking and delete timers, so all of these keep working when the dashboard is closed (`q` detaches). CLI commands and `--json` output talk to it over a local socket.
+- **Machine Helper** (`sirb helper`, on every Machine including local): runs Agents in tmux sessions, reports Usage and Agent State, runs Setup, watches Idle time on Cloud Machines and stops the Machine itself.
 - **Agent CLI adapters**: per CLI, how to launch it, pass its Provider Login, translate Permission Rules into its settings, detect `blocked`/`done` (via the CLI's hooks where available, otherwise terminal watching), and count Sub-agents (from the CLI's own hooks/session logs; Claude Code sub-agents are in-process and invisible to the OS).
 - **Cloud adapters**: one interface (create, start, stop, delete, list, price) implemented for Hetzner, DigitalOcean, GCP, AWS, Azure.
 
 ### 7.2 Starting an Agent
 
 ```
-pods new claude "fix the login bug"          # in a repo; Workspace = this repo
-pods new codex "add api tests" --on homebox  # manual override
+sirb new claude "fix the login bug"          # in a repo; Workspace = this repo
+sirb new codex "add api tests" --on homebox  # manual override
 ```
 
 1. **Placement** picks a Machine (§7.3).
 2. **Setup** ensures that Machine is ready for this Workspace (§7.6).
-3. A **Worktree** is created on that Machine: locally a git worktree; remotely, pods keeps one repo copy per Workspace per Machine (pushed via git over SSH, uncommitted changes as a temporary commit) and adds a worktree from it. **Extra Files** are copied with rsync if listed.
+3. A **Worktree** is created on that Machine: locally a git worktree; remotely, sirb keeps one repo copy per Workspace per Machine (pushed via git over SSH, uncommitted changes as a temporary commit) and adds a worktree from it. **Extra Files** are copied with rsync if listed.
 4. The Machine Helper starts the Agent CLI in a tmux session in the Worktree, with the Provider Login as environment variables and Permission Rules applied.
 5. The Agent appears in the dashboard immediately.
 
@@ -97,28 +97,28 @@ Users with no Owned Machines go straight from 1 to 3. **Full** = memory ≥ 80% 
 
 ### 7.4 Results
 
-When an Agent's work is ready, pods fetches it to the Local Machine as **Result Branch** `pods/<agent-name>`. The dashboard shows the diff size; `d` shows the diff, `m` merges. If the laptop is offline, the Agent keeps running; fetching happens when the laptop is back.
+When an Agent's work is ready, sirb fetches it to the Local Machine as **Result Branch** `sirb/<agent-name>`. The dashboard shows the diff size; `d` shows the diff, `m` merges. If the laptop is offline, the Agent keeps running; fetching happens when the laptop is back.
 
 Mechanics (*Claude's calls*):
-- **pods commits**, not the Agent CLI: the Machine Helper commits the Worktree each time the Agent turns `done` or `blocked` (and at checkpoints, see Q15 outcome), so the Result Branch is always the latest state even if the Agent goes `done` → user input → `working` again.
+- **sirb commits**, not the Agent CLI: the Machine Helper commits the Worktree each time the Agent turns `done` or `blocked` (and at checkpoints, see Q15 outcome), so the Result Branch is always the latest state even if the Agent goes `done` → user input → `working` again.
 - The Result Branch's **base** is the commit the Worktree started from (including the temporary commit of the user's uncommitted changes, if any). `d` diffs against that base and `m` applies **only the Agent's commits after the base** (cherry-pick/squash, user's choice), so the user's own uncommitted changes are never merged back onto themselves.
 - "All Result Branches fetched" (delete safety) means: the Local Machine has the Worktree's latest commit, taken after the Agent's session ended.
 
 ### 7.5 Provider Logins
 
 ```
-pods auth add claude    # guides through `claude setup-token`
-pods auth add codex     # API key or token
-pods auth ls
+sirb auth add claude    # guides through `claude setup-token`
+sirb auth add codex     # API key or token
+sirb auth ls
 ```
 
-Stored in the Local Machine's keychain. Passed to the Agent as environment variables at start; never written to remote disk; never shared between users. CLIs without a headless login fall back to the user logging in on that Machine once, through a pods-opened terminal.
+Stored in the Local Machine's keychain. Passed to the Agent as environment variables at start; never written to remote disk; never shared between users. CLIs without a headless login fall back to the user logging in on that Machine once, through a sirb-opened terminal.
 
 ### 7.6 Machine Setup
 
-- pods always installs its own basics: git, tmux, the Machine Helper, the needed Agent CLIs.
-- Then per Workspace: the `setup` command from `.pods.toml`, or the project's `.devcontainer` if present (Agent runs inside that container).
-- On first use pods suggests a setup command by detecting `package.json`, `mise.toml`, `.tool-versions`, etc.
+- sirb always installs its own basics: git, tmux, the Machine Helper, the needed Agent CLIs.
+- Then per Workspace: the `setup` command from `.sirb.toml`, or the project's `.devcontainer` if present (Agent runs inside that container).
+- On first use sirb suggests a setup command by detecting `package.json`, `mise.toml`, `.tool-versions`, etc.
 - Cached per Machine per Workspace: only the first Agent pays.
 - On **Owned Machines**, system-wide installs (e.g. Docker) need the user's yes.
 
@@ -131,22 +131,22 @@ Stored in the Local Machine's keychain. Passed to the Agent as environment varia
   - When a Machine stops, its Agents' terminal sessions end but their Worktrees stay; those Agents show as stopped and can be **resumed** in the same Worktree, which starts the Machine again. Starting a new Agent never wakes a stopped Machine unless Placement picks it.
   - **Per provider (decided):**
     - **AWS, GCP:** the Machine Helper shuts down the OS; the instance is created so that OS shutdown means *stop* (no compute billing). Deleted after 24 h stopped.
-    - **Hetzner, DigitalOcean, Azure** (stopped servers still bill, or OS shutdown doesn't deallocate): no stopped state. When Idle, the Machine **deletes itself**, but only once its latest Checkpoints are on the Local Machine. If they aren't (laptop offline), it stays up and pods warns the user rather than losing work.
-    - For self-deletion each such Machine gets a credential that can **only delete itself**: a DigitalOcean scoped token, an Azure managed identity limited to that VM, a dedicated pods-only Hetzner project token. No other cloud credential ever goes on a Machine.
-- **Owned Machines are never stopped, deleted or reconfigured** by pods. pods only runs Agents on them (and, with a yes, installs Setup requirements).
+    - **Hetzner, DigitalOcean, Azure** (stopped servers still bill, or OS shutdown doesn't deallocate): no stopped state. When Idle, the Machine **deletes itself**, but only once its latest Checkpoints are on the Local Machine. If they aren't (laptop offline), it stays up and sirb warns the user rather than losing work.
+    - For self-deletion each such Machine gets a credential that can **only delete itself**: a DigitalOcean scoped token, an Azure managed identity limited to that VM, a dedicated sirb-only Hetzner project token. No other cloud credential ever goes on a Machine.
+- **Owned Machines are never stopped, deleted or reconfigured** by sirb. sirb only runs Agents on them (and, with a yes, installs Setup requirements).
 - **Deleted** after 24 h stopped, but only once all its Result Branches are on the Local Machine.
-- Running cost is always visible (dashboard status line, `pods fleet`).
+- Running cost is always visible (dashboard status line, `sirb fleet`).
 
 Machines are added once:
 
 ```
-pods machine add homebox --ssh ahmad@192.168.1.20 --max-agents 3
-pods cloud add hetzner          # stores API token; shows signup (referral) link if no account
+sirb machine add homebox --ssh ahmad@192.168.1.20 --max-agents 3
+sirb cloud add hetzner          # stores API token; shows signup (referral) link if no account
 ```
 
 ### 7.7a Checkpoints and lost Machines
 
-- The Machine Helper saves a **Checkpoint** every 5 minutes and on every `done`/`blocked`: a commit of the Worktree to a hidden ref (`refs/pods/checkpoints/<agent>`), fetched to the Local Machine whenever it's reachable. The user's branch list stays clean.
+- The Machine Helper saves a **Checkpoint** every 5 minutes and on every `done`/`blocked`: a commit of the Worktree to a hidden ref (`refs/sirb/checkpoints/<agent>`), fetched to the Local Machine whenever it's reachable. The user's branch list stays clean.
 - Where the Agent CLI can resume a conversation (e.g. Claude Code, Codex), the Checkpoint also saves its session history, so a restart continues the conversation; otherwise the new Agent starts fresh from the saved code. *(Claude's call: resume where supported, per adapter.)*
 - If a Machine stops answering (outage, power loss, provider suspension), its Agents become **`lost`**. `r` restarts a lost Agent from its latest Checkpoint on a Machine chosen by Placement.
 - Agents on a stopped Cloud Machine are **`stopped`** and resume in their Worktree when the Machine starts again.
@@ -157,12 +157,12 @@ Each Agent CLI's **Agent Profile** (e.g. `~/.claude/CLAUDE.md`, skills, plugins,
 
 ### 7.8 Permissions
 
-Each Workspace may list **Permission Rules** in `.pods.toml`; pods translates them into each Agent CLI's own permission settings, identically on every Machine. Anything not listed asks the user (Agent goes `blocked`). No rules = everything asks.
+Each Workspace may list **Permission Rules** in `.sirb.toml`; sirb translates them into each Agent CLI's own permission settings, identically on every Machine. Anything not listed asks the user (Agent goes `blocked`). No rules = everything asks.
 
 ### 7.9 Configuration
 
-Global (`~/.config/pods/config.toml`): Machines, cloud accounts, Placement Policy thresholds, Headroom, spend limit, idle/delete timeouts.
-Per Workspace (`.pods.toml`, committed in the repo):
+Global (`~/.config/sirb/config.toml`): Machines, cloud accounts, Placement Policy thresholds, Headroom, spend limit, idle/delete timeouts.
+Per Workspace (`.sirb.toml`, committed in the repo):
 
 ```toml
 setup = "mise install && pnpm install"
@@ -179,12 +179,12 @@ allow = ["pnpm test", "pnpm lint", "git commit"]
 herdr-style, same `ctrl+b` prefix keys as herdr so herdr users feel at home.
 
 ```
-┌ WORKSPACES ─────────────┐┌ pods-api › fix-login · claude @ laptop ─────── blocked ┐
-│ ▾ pods-api        ! 2   ││                                                        │
+┌ WORKSPACES ─────────────┐┌ shop-api › fix-login · claude @ laptop ─────── blocked ┐
+│ ▾ shop-api        ! 2   ││                                                        │
 │   ! fix-login  laptop   ││  (live terminal of the Agent)                          │
 │   ! api-tests  hetzner-1││  > Claude wants to run `rm -rf dist`. Allow? [y/n]     │
 │   ▶ refactor   homebox  ││                                                        │
-│ ▾ website         ✓ 1   │├ pods-api › refactor · claude @ homebox ─────── working ┤
+│ ▾ website         ✓ 1   │├ shop-api › refactor · claude @ homebox ─────── working ┤
 │   ✓ docs       hetzner-1││  (second split pane)                                   │
 │ ▸ mobile-app      ▶ 3   ││                                                        │
 ├ FLEET ──────────────────┤│                                                        │
@@ -202,12 +202,12 @@ herdr-style, same `ctrl+b` prefix keys as herdr so herdr users feel at home.
 - **Panes:** live Agent terminals, split right/down, wherever the Agent runs.
 - **Overview** (`ctrl+b o`): table of all Agents across all Workspaces with Machine, Agent State, Usage (CPU, memory, disk, Sub-agents) and Result Branch.
 - **Agent States:** `blocked`, `working`, `done`, `idle` (as herdr), plus `stopped` and `lost` (§7.7a).
-- Every action is also a plain command (`pods ls`, `pods attach <agent>`, `pods new …`, `pods fleet`) with `--json` output, so scripts and other agents can drive pods.
+- Every action is also a plain command (`sirb ls`, `sirb attach <agent>`, `sirb new …`, `sirb fleet`) with `--json` output, so scripts and other agents can drive sirb.
 
 ## 9. Business
 
 - Apache-2.0 CLI (ADR-0003).
-- Referral links shown openly in `pods cloud add <provider>` for providers with referral programs (terms to be verified before launch).
+- Referral links shown openly in `sirb cloud add <provider>` for providers with referral programs (terms to be verified before launch).
 - Later paid service: Managed Machines, team features, remote-access relay.
 
 ## 10. Security summary
@@ -219,15 +219,15 @@ herdr-style, same `ctrl+b` prefix keys as herdr so herdr users feel at home.
 
 ## 11. Decided by the author
 
-tmux base with own dashboard; herdr-like UI with Workspaces sidebar + overview; per-Agent Usage incl. Sub-agents and disk; automatic Placement Policy local → SSH → cloud at 80% with manual override; worktrees by default; git over SSH + opt-in Extra Files; Provider Logins from keychain; cloud lifecycle (on demand, reuse, 15 min stop, 24 h delete); multiple Agents per Machine with optional Agent Limit; everything in public launch, internal testing in waves; providers Hetzner, DigitalOcean, GCP, AWS, Azure; Go; setup command + dev containers; open-source CLI + paid service later; per-Workspace Permission Rules; on Hetzner/DigitalOcean/Azure Cloud Machines delete themselves instead of stopping, using a self-delete-only credential; Owned Machines are never stopped/deleted by pods; Agent Profiles sync by default (secret MCP opt-in); Checkpoints for state saving with `lost` restart.
+tmux base with own dashboard; herdr-like UI with Workspaces sidebar + overview; per-Agent Usage incl. Sub-agents and disk; automatic Placement Policy local → SSH → cloud at 80% with manual override; worktrees by default; git over SSH + opt-in Extra Files; Provider Logins from keychain; cloud lifecycle (on demand, reuse, 15 min stop, 24 h delete); multiple Agents per Machine with optional Agent Limit; everything in public launch, internal testing in waves; providers Hetzner, DigitalOcean, GCP, AWS, Azure; Go; setup command + dev containers; open-source CLI + paid service later; per-Workspace Permission Rules; on Hetzner/DigitalOcean/Azure Cloud Machines delete themselves instead of stopping, using a self-delete-only credential; Owned Machines are never stopped/deleted by sirb; Agent Profiles sync by default (secret MCP opt-in); Checkpoints for state saving with `lost` restart.
 
 ## 12. Calls made by Claude (open to correction)
 
 - `blocked` detection via CLI hooks where available, terminal watching otherwise.
 - No Permission Rules ⇒ everything asks.
 - Local Machine OS at launch: macOS and Linux; Windows later.
-- Config locations and file names (`~/.config/pods/config.toml`, `.pods.toml`).
-- Result Branch naming `pods/<agent-name>`.
+- Config locations and file names (`~/.config/sirb/config.toml`, `.sirb.toml`).
+- Result Branch naming `sirb/<agent-name>`.
 - Desktop notifications for `blocked`.
 - `--json` on all commands.
 
