@@ -1,6 +1,6 @@
 # sirb: design
 
-Status: approved 2026-11-23 · written 2026-11-21 · Glossary: [`CONTEXT.md`](../../../CONTEXT.md) · Decisions: [`docs/adr/`](../../adr/)
+Status: approved 2026-11-23 · wave 1 implemented 2026-11-24 (branch wave-1) · Glossary: [`CONTEXT.md`](../../../CONTEXT.md) · Decisions: [`docs/adr/`](../../adr/)
 
 Terms in **bold** are defined in `CONTEXT.md`; this document uses them exactly.
 

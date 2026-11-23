@@ -1,0 +1,97 @@
+# sirb
+
+Run many AI coding agents (Claude Code, Codex, Gemini CLI, OpenCode) on your laptop at once. Each Agent works on its own task in its own git Worktree inside tmux, and sirb shows which ones need you.
+
+Terms such as Workspace, Agent, Worktree and Result Branch are defined in [`CONTEXT.md`](CONTEXT.md). The design is in [`docs/superpowers/specs/2026-11-21-sirb-design.md`](docs/superpowers/specs/2026-11-21-sirb-design.md).
+
+## Install
+
+```
+go install github.com/sirbhq/sirb/cmd/sirb@latest
+```
+
+Requirements:
+
+- tmux 3.3 or newer
+- git
+- Go (the version in `go.mod` or newer), only to build from source
+
+You also need at least one Agent CLI installed (`claude`, `codex`, `gemini` or `opencode`).
+
+## Quick start
+
+```
+sirb auth add claude                 # save a Provider Login in your keychain (secret is read with echo off)
+sirb new claude "fix the login bug"  # start an Agent in its own Worktree, in the current repo
+sirb                                 # open the dashboard
+```
+
+Without the dashboard, everything is a plain command. Add `--json` to any of them for scripts:
+
+| Command | What it does |
+| --- | --- |
+| `sirb new <cli> "<task>"` | Start an Agent (`--name`, `--force` to start even when the laptop is Full) |
+| `sirb ls` | List Agents and their Agent State |
+| `sirb attach <agent>` | Open the Agent's tmux window |
+| `sirb diff <agent>` | Show what the Agent changed, in `$PAGER` |
+| `sirb merge <agent>` | Merge the Agent's Result Branch (`sirb/<agent>`) into your current branch (`--squash`) |
+| `sirb stop <agent>` | Stop an Agent, keeping its Worktree and work |
+| `sirb resume <agent>` | Restart a stopped Agent in its Worktree |
+| `sirb rm <agent>` | Stop an Agent and delete its Worktree; the branch is kept (`--delete-branch` removes it too) |
+| `sirb fleet` | Show the laptop's load and whether it is Full |
+| `sirb auth add\|ls\|rm <cli>` | Manage Provider Logins |
+| `sirb overview` | Full-screen table of every Agent |
+| `sirb version` | Print the version |
+
+## Dashboard keys
+
+The dashboard uses the `ctrl+b` prefix, as herdr does.
+
+| Keys | Action |
+| --- | --- |
+| `ctrl+b n` | New Agent |
+| `ctrl+b v` | Split the pane to the right |
+| `ctrl+b -` | Split the pane downward |
+| `ctrl+b w` | Focus the Workspaces sidebar |
+| `ctrl+b o` | Overview of all Agents |
+| `ctrl+b d` | Diff of the selected Agent |
+| `ctrl+b m` | Merge the selected Agent's Result Branch |
+| `ctrl+b q` | Detach |
+
+## Configuration
+
+Per Workspace, `.sirb.toml` in the repo root (unknown keys are an error):
+
+```toml
+setup = "mise install && pnpm install"
+
+[sync]
+extra_files = [".env.local"]          # opt-in, empty by default
+
+[permissions]
+allow = ["pnpm test", "pnpm lint", "git commit"]
+```
+
+Global settings live in `~/.config/sirb/config.toml` (or `$XDG_CONFIG_HOME/sirb/config.toml`): the thresholds at which the laptop counts as Full and the Headroom to keep free.
+
+Environment variables:
+
+| Variable | Meaning |
+| --- | --- |
+| `SIRB_HOME` | Where sirb keeps its state (default `~/.sirb`) |
+| `SIRB_TMUX_SOCKET` | Name of the tmux socket sirb uses (default `sirb`). A dev and test knob |
+| `SIRB_KEYCHAIN_SERVICE` | Keychain service name for Provider Logins. A test knob |
+
+## Wave 1 limits
+
+- Laptop only: no remote Machines and no cloud (`sirb new --on` accepts only `laptop`).
+- No Checkpoints, so no `lost` Agent State; Agents are `blocked`, `working`, `done`, `idle` or `stopped`.
+- No Agent Profile sync.
+
+## Before tagging v0.1.0-wave1 (dogfood checklist)
+
+- [ ] Run one real working session with an Agent of each of the four CLIs (Claude Code, Codex, Gemini CLI, OpenCode).
+- [ ] Confirm Gemini `--policy` rules beat its default ask.
+- [ ] Confirm the OpenCode plugin events fire in the TUI.
+- [ ] Confirm Gemini's system-defaults override does not hide an existing system defaults file.
+- [ ] Re-capture the blocked and working fixtures in `internal/adapter/testdata` from live runs.
