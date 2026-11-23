@@ -160,10 +160,10 @@ func Delete(id string) error {
 	return os.RemoveAll(config.AgentDir(ws, name))
 }
 
-// Update does a read-modify-write of one record while holding an exclusive
-// flock on $SIRB_HOME/lock, so concurrent sirb processes (hooks, watcher,
-// CLI) don't lose each other's changes.
-func Update(id string, fn func(*Record)) error {
+// WithLock runs fn while holding an exclusive flock on $SIRB_HOME/lock, the
+// lock that serialises every change to sirb's state files across processes.
+// It is not reentrant: fn must not call WithLock or Update.
+func WithLock(fn func() error) error {
 	if err := os.MkdirAll(config.Home(), 0o700); err != nil {
 		return err
 	}
@@ -176,11 +176,19 @@ func Update(id string, fn func(*Record)) error {
 		return err
 	}
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	return fn()
+}
 
-	r, err := Load(id)
-	if err != nil {
-		return err
-	}
-	fn(&r)
-	return Save(r)
+// Update does a read-modify-write of one record under WithLock, so
+// concurrent sirb processes (hooks, watcher, CLI) don't lose each other's
+// changes.
+func Update(id string, fn func(*Record)) error {
+	return WithLock(func() error {
+		r, err := Load(id)
+		if err != nil {
+			return err
+		}
+		fn(&r)
+		return Save(r)
+	})
 }

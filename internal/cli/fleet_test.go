@@ -136,9 +136,6 @@ func TestAttachArgs(t *testing.T) {
 	if got := attachArgs(tm, "%7", true); !reflect.DeepEqual(got, append(want, "switch-client", "-t", "=agents")) {
 		t.Fatalf("inside = %v", got)
 	}
-	if !insideSirbTmux(tm, "/private/tmp/tmux-501/sirb,1234,0") || insideSirbTmux(tm, "/tmp/tmux-501/default,1,0") || insideSirbTmux(tm, "") {
-		t.Fatal("insideSirbTmux wrong")
-	}
 }
 
 func TestFleetJSON(t *testing.T) {
@@ -150,5 +147,14 @@ func TestFleetJSON(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0]["machine"] != "laptop" || rows[0]["agents"] != float64(1) {
 		t.Fatalf("rows = %v", rows)
+	}
+}
+
+func TestDashSplitFlags(t *testing.T) {
+	isolate(t)
+	for _, args := range [][]string{{"dash", "split"}, {"dash", "split", "-h", "-v"}} {
+		if _, err := runErr(t, args...); err == nil || !strings.Contains(err.Error(), "exactly one of -h and -v") {
+			t.Fatalf("%v: err = %v", args, err)
+		}
 	}
 }

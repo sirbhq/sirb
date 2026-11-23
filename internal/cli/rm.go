@@ -2,6 +2,7 @@ package cli
 
 import (
 	"github.com/sirbhq/sirb/internal/agent"
+	"github.com/sirbhq/sirb/internal/dash"
 	"github.com/spf13/cobra"
 )
 
@@ -18,6 +19,9 @@ func init() {
 			del, _ := cmd.Flags().GetBool("delete-branch")
 			tm, err := newTmux()
 			if err != nil {
+				return err
+			}
+			if err := dash.Release(tm, rec.PaneID); err != nil {
 				return err
 			}
 			if err := agent.Remove(tm, rec.ID(), del); err != nil {

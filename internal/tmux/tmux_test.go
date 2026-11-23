@@ -209,3 +209,47 @@ func paneAlive(c *Client, pane string) bool {
 	info, ok := p[pane]
 	return err == nil && ok && !info.Dead
 }
+
+func TestEnsureRewritesChangedConfAndSourcesIt(t *testing.T) {
+	c := newTestClient(t) // server running with Conf("")
+	c.ConfText = Conf("/opt/my sirb/sirb")
+	if err := c.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(c.ConfPath)
+	if err != nil || string(b) != c.ConfText {
+		t.Fatalf("conf not rewritten: %q %v", b, err)
+	}
+	out, err := c.Run("list-keys", "-T", "prefix", "n")
+	if err != nil || !strings.Contains(out, "/opt/my sirb/sirb") {
+		t.Fatalf("running server did not pick up the new conf: %q %v", out, err)
+	}
+}
+
+func TestConfBindings(t *testing.T) {
+	c := newTestClient(t)
+	// As tmux prints them back: flags sorted, percentages quoted.
+	want := map[string]string{
+		"n": `display-popup -E -h 14 -w 72 "'sirb' new --prompt"`,
+		"o": `display-popup -E -h "85%" -w "95%" "'sirb' overview"`,
+		"d": `display-popup -E -h "85%" -w "95%" "'sirb' diff --selected"`,
+		"m": `display-popup -E -h 10 -w 72 "'sirb' merge --selected --prompt"`,
+		"v": `run-shell "'sirb' dash split -h"`,
+		"-": `run-shell "'sirb' dash split -v"`,
+		"w": `select-pane -t dash:0.0`,
+		"q": `detach-client`,
+	}
+	for key, cmd := range want {
+		out, err := c.Run("list-keys", "-T", "prefix", key)
+		if err != nil || !strings.Contains(out, cmd) {
+			t.Errorf("C-b %s = %q (%v), want %q", key, strings.TrimSpace(out), err, cmd)
+		}
+	}
+}
+
+func TestInside(t *testing.T) {
+	c := &Client{Socket: "sirb"}
+	if !c.Inside("/private/tmp/tmux-501/sirb,1234,0") || c.Inside("/tmp/tmux-501/default,1,0") || c.Inside("") {
+		t.Fatal("Inside wrong")
+	}
+}

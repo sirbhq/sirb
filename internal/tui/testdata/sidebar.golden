@@ -1,0 +1,10 @@
+ WORKSPACES
+ ▾ shop-api                   ! 1
+ › ! fix-login             laptop
+   ▶ refactor              laptop
+ ▾ website                    ✓ 1
+   ✓ docs                  laptop
+
+ FLEET
+ laptop mem 78% ▇▇▇▇▁
+ 3 agents

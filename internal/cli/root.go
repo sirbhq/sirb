@@ -38,11 +38,16 @@ func Root() *cobra.Command {
 	root.SetErr(nil)
 	root.SetArgs(nil)
 	// Local flags keep their values between Execute calls; reset them.
-	for _, c := range root.Commands() {
-		c.Flags().VisitAll(func(f *pflag.Flag) {
-			f.Value.Set(f.DefValue)
-			f.Changed = false
-		})
+	var reset func(c *cobra.Command)
+	reset = func(c *cobra.Command) {
+		for _, sub := range c.Commands() {
+			sub.Flags().VisitAll(func(f *pflag.Flag) {
+				f.Value.Set(f.DefValue)
+				f.Changed = false
+			})
+			reset(sub)
+		}
 	}
+	reset(root)
 	return root
 }

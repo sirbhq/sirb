@@ -4,10 +4,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"strings"
 
 	"github.com/sirbhq/sirb/internal/agent"
+	"github.com/sirbhq/sirb/internal/dash"
 	"github.com/sirbhq/sirb/internal/tmux"
 	"github.com/spf13/cobra"
 )
@@ -33,21 +32,18 @@ func init() {
 			if rec.State == agent.Stopped {
 				return fmt.Errorf("%s is stopped; run: sirb resume %s", rec.ID(), rec.Name)
 			}
+			// A pane shown in the dashboard goes back to its own window first.
+			if err := dash.Release(tm, rec.PaneID); err != nil {
+				return err
+			}
 			if err := agent.MarkSeen(rec.ID()); err != nil {
 				return err
 			}
-			c := exec.Command("tmux", attachArgs(tm, rec.PaneID, insideSirbTmux(tm, os.Getenv("TMUX")))...)
+			c := exec.Command("tmux", attachArgs(tm, rec.PaneID, tm.Inside(os.Getenv("TMUX")))...)
 			c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 			return c.Run()
 		},
 	})
-}
-
-// insideSirbTmux reports whether tmuxEnv (the $TMUX of this process) names a
-// client on sirb's own socket.
-func insideSirbTmux(tm *tmux.Client, tmuxEnv string) bool {
-	sock, _, _ := strings.Cut(tmuxEnv, ",")
-	return sock != "" && filepath.Base(sock) == tm.Socket
 }
 
 // attachArgs builds the tmux argv (without "tmux") that selects the pane's

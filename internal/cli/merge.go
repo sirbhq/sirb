@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,27 +15,51 @@ func init() {
 	c := &cobra.Command{
 		Use:   "merge <agent>",
 		Short: "Merge the Agent's Result Branch into your current branch",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			rec, err := agent.Resolve(args[0])
-			if err != nil {
-				return err
+			if p, _ := cmd.Flags().GetBool("prompt"); p {
+				return holdOpen(cmd, true, func() error { return runMerge(cmd, args) })
 			}
-			squash, _ := cmd.Flags().GetBool("squash")
-			if rec.State == agent.Working {
-				fmt.Fprintf(cmd.ErrOrStderr(), "note: %s is still working; merging what it has committed so far\n", rec.Name)
-			}
-			if err := gitx.Merge(rec.Root, rec.Base, rec.Branch, squash); err != nil {
-				var ce *gitx.ConflictError
-				if errors.As(err, &ce) {
-					return fmt.Errorf("conflict in %s; nothing was changed", strings.Join(ce.Files, ", "))
-				}
-				return err
-			}
-			return Print(cmd, fmt.Sprintf("merged %s into the current branch of %s", rec.Branch, rec.Root),
-				map[string]any{"agent": rec.ID(), "branch": rec.Branch, "squash": squash})
+			return runMerge(cmd, args)
 		},
 	}
 	c.Flags().Bool("squash", false, "merge as one commit")
+	c.Flags().Bool("selected", false, "merge the Agent selected in the dashboard")
+	c.Flags().Bool("prompt", false, "ask whether to cherry-pick or squash")
 	root.AddCommand(c)
+}
+
+func runMerge(cmd *cobra.Command, args []string) error {
+	rec, err := agentArg(cmd, args)
+	if err != nil {
+		return err
+	}
+	squash, _ := cmd.Flags().GetBool("squash")
+	if p, _ := cmd.Flags().GetBool("prompt"); p {
+		fmt.Fprintf(cmd.OutOrStdout(), "merge %s into the current branch of %s\n\n", rec.Branch, rec.Root)
+		ans, err := readLine(cmd, bufio.NewReader(cmd.InOrStdin()), "cherry-pick or squash? [c/s] ")
+		if err != nil {
+			return err
+		}
+		switch strings.ToLower(ans) {
+		case "c":
+			squash = false
+		case "s":
+			squash = true
+		default:
+			return errors.New("not merged")
+		}
+	}
+	if rec.State == agent.Working {
+		fmt.Fprintf(cmd.ErrOrStderr(), "note: %s is still working; merging what it has committed so far\n", rec.Name)
+	}
+	if err := gitx.Merge(rec.Root, rec.Base, rec.Branch, squash); err != nil {
+		var ce *gitx.ConflictError
+		if errors.As(err, &ce) {
+			return fmt.Errorf("conflict in %s; nothing was changed", strings.Join(ce.Files, ", "))
+		}
+		return err
+	}
+	return Print(cmd, fmt.Sprintf("merged %s into the current branch of %s", rec.Branch, rec.Root),
+		map[string]any{"agent": rec.ID(), "branch": rec.Branch, "squash": squash})
 }

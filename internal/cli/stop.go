@@ -2,6 +2,7 @@ package cli
 
 import (
 	"github.com/sirbhq/sirb/internal/agent"
+	"github.com/sirbhq/sirb/internal/dash"
 	"github.com/spf13/cobra"
 )
 
@@ -17,6 +18,10 @@ func init() {
 			}
 			tm, err := newTmux()
 			if err != nil {
+				return err
+			}
+			// A shown pane goes home first, so the dashboard keeps its slot.
+			if err := dash.Release(tm, rec.PaneID); err != nil {
 				return err
 			}
 			if err := agent.Stop(tm, rec.ID()); err != nil {

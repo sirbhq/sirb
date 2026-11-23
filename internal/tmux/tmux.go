@@ -22,20 +22,38 @@ var ErrNoTmux = errors.New("sirb needs tmux 3.3 or newer: brew install tmux / ap
 type Client struct {
 	Socket   string
 	ConfPath string
-	// ConfText is written to ConfPath by Ensure when the file is missing.
-	// Empty means Conf("").
+	// ConfText is what Ensure keeps in ConfPath. Empty means Conf("").
 	ConfText string
 	// WatchCmd runs in window 0 of session `_sirb`. When empty, `_sirb` is not created.
 	WatchCmd []string
 }
 
-// New returns a Client for the `sirb` socket, or ErrNoTmux.
+// New returns a Client for the `sirb` socket, or ErrNoTmux. Its ConfText
+// binds the dashboard keys to the running sirb. SIRB_TMUX_SOCKET overrides
+// the socket name (for tests and trying sirb out beside a real setup).
 func New() (*Client, error) {
 	out, err := exec.Command("tmux", "-V").Output()
 	if err != nil || !versionOK(string(out)) {
 		return nil, ErrNoTmux
 	}
-	return &Client{Socket: "sirb", ConfPath: filepath.Join(config.Home(), "tmux.conf")}, nil
+	socket := os.Getenv("SIRB_TMUX_SOCKET")
+	if socket == "" {
+		socket = "sirb"
+	}
+	sirb := ""
+	if p, err := os.Executable(); err == nil {
+		if p, err = filepath.EvalSymlinks(p); err == nil {
+			sirb = p
+		}
+	}
+	return &Client{Socket: socket, ConfPath: filepath.Join(config.Home(), "tmux.conf"), ConfText: Conf(sirb)}, nil
+}
+
+// Inside reports whether tmuxEnv (a process's $TMUX) names a client of this
+// Client's server.
+func (c *Client) Inside(tmuxEnv string) bool {
+	sock, _, _ := strings.Cut(tmuxEnv, ",")
+	return sock != "" && filepath.Base(sock) == c.Socket
 }
 
 var verRe = regexp.MustCompile(`(\d+)\.(\d+)`)
@@ -70,18 +88,25 @@ func (c *Client) hasSession(name string) bool {
 }
 
 // Ensure starts the server if needed, with sessions `agents` (placeholder
-// window `_`) and, if WatchCmd is set, `_sirb`.
+// window `_`) and, if WatchCmd is set, `_sirb`. A conf file that differs
+// from ConfText is rewritten and sourced into a running server, so new key
+// bindings reach existing users.
 func (c *Client) Ensure() error {
-	if _, err := os.Stat(c.ConfPath); os.IsNotExist(err) {
-		text := c.ConfText
-		if text == "" {
-			text = Conf("")
-		}
+	text := c.ConfText
+	if text == "" {
+		text = Conf("")
+	}
+	if old, err := os.ReadFile(c.ConfPath); err != nil || string(old) != text {
 		if err := os.MkdirAll(filepath.Dir(c.ConfPath), 0o755); err != nil {
 			return err
 		}
 		if err := os.WriteFile(c.ConfPath, []byte(text), 0o644); err != nil {
 			return err
+		}
+		if _, err := c.Run("list-sessions"); err == nil {
+			if _, err := c.Run("source-file", c.ConfPath); err != nil {
+				return err
+			}
 		}
 	}
 	if len(c.WatchCmd) > 0 && !c.hasSession("_sirb") {
