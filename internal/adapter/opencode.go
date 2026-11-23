@@ -41,10 +41,11 @@ import (
 
 type opencode struct{}
 
-func (opencode) Name() string        { return "opencode" }
-func (opencode) Binary() string      { return "opencode" }
-func (opencode) HasHooks() bool      { return true }
-func (opencode) CanPreApprove() bool { return true }
+func (opencode) Name() string          { return "opencode" }
+func (opencode) Binary() string        { return "opencode" }
+func (opencode) HasHooks() bool        { return true }
+func (opencode) CountsSubAgents() bool { return true }
+func (opencode) CanPreApprove() bool   { return true }
 
 const opencodePlugin = `// Written by sirb: reports this Agent's state with "sirb hook <event>".
 import { spawn } from "node:child_process";

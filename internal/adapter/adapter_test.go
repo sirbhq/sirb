@@ -273,3 +273,18 @@ func TestCanPreApprove(t *testing.T) {
 		}
 	}
 }
+
+// OpenCode's plugin fires subagent-start/stop for child sessions; Gemini has
+// no sub-agent hook event and Codex has no hooks.
+func TestCountsSubAgents(t *testing.T) {
+	want := map[string]bool{"claude": true, "opencode": true, "gemini": false, "codex": false}
+	for name, w := range want {
+		a, err := Get(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.CountsSubAgents() != w {
+			t.Errorf("%s CountsSubAgents = %v, want %v", name, a.CountsSubAgents(), w)
+		}
+	}
+}

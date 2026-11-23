@@ -46,10 +46,11 @@ import (
 
 type gemini struct{}
 
-func (gemini) Name() string        { return "gemini" }
-func (gemini) Binary() string      { return "gemini" }
-func (gemini) HasHooks() bool      { return true }
-func (gemini) CanPreApprove() bool { return true }
+func (gemini) Name() string          { return "gemini" }
+func (gemini) Binary() string        { return "gemini" }
+func (gemini) HasHooks() bool        { return true }
+func (gemini) CountsSubAgents() bool { return false }
+func (gemini) CanPreApprove() bool   { return true }
 
 func (gemini) Prepare(dir string, allow []string, hook string) (map[string]string, []string, error) {
 	if err := checkRules(allow); err != nil {

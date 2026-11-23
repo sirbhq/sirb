@@ -32,10 +32,11 @@ import "regexp"
 
 type claude struct{}
 
-func (claude) Name() string        { return "claude" }
-func (claude) Binary() string      { return "claude" }
-func (claude) HasHooks() bool      { return true }
-func (claude) CanPreApprove() bool { return true }
+func (claude) Name() string          { return "claude" }
+func (claude) Binary() string        { return "claude" }
+func (claude) HasHooks() bool        { return true }
+func (claude) CountsSubAgents() bool { return true }
+func (claude) CanPreApprove() bool   { return true }
 
 type claudeSettings struct {
 	Permissions *claudePermissions     `json:"permissions,omitempty"`

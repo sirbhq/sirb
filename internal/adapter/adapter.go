@@ -25,6 +25,9 @@ type Adapter interface {
 	Blocked(screen string) bool                // fallback terminal watching
 	HasHooks() bool                            // true if Prepare wires hook for blocked/done/working
 	CanPreApprove() bool                       // true if Prepare turns Permission Rules into the CLI's own allow list
+	// CountsSubAgents is true if the CLI's hooks report sub-agent start/stop
+	// (subagent-start / subagent-stop), so Record.SubAgents means something.
+	CountsSubAgents() bool
 }
 
 var all = []Adapter{claude{}, codex{}, gemini{}, opencode{}}
