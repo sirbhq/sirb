@@ -226,11 +226,17 @@ func Dirty(worktree string) (bool, error) {
 // Merge applies only the agent's commits (base..branch) onto the branch
 // checked out in root, as individual commits or, with squash, one commit
 // "sirb: <branch>". It is all-or-nothing: it refuses up front when the index
-// has staged changes, and on any failure the branch tip, index and working
+// has staged changes or a git operation (cherry-pick, revert, merge, rebase)
+// is in progress, and on any failure the branch tip, index and working
 // tree are restored. A conflict returns *ConflictError; any other git failure
 // is returned as is. If the rollback itself fails, the error says the repo
 // needs attention.
 func Merge(root, base, branch string, squash bool) error {
+	if op, err := inProgress(root); err != nil {
+		return err
+	} else if op != "" {
+		return fmt.Errorf("a git %s is in progress in %s; finish or abort it, then merge again", op, root)
+	}
 	n, err := out(root, "rev-list", "--count", base+".."+branch)
 	if err != nil {
 		return err
@@ -273,6 +279,33 @@ func Merge(root, base, branch string, squash bool) error {
 		return &ConflictError{Files: strings.Split(files, "\n")}
 	}
 	return pickErr
+}
+
+// inProgress names the git operation the user has under way in root
+// (cherry-pick, revert, merge, rebase), or "".
+func inProgress(root string) (string, error) {
+	for _, st := range []struct{ path, op string }{
+		{"CHERRY_PICK_HEAD", "cherry-pick"},
+		{"REVERT_HEAD", "revert"},
+		{"MERGE_HEAD", "merge"},
+		{"rebase-merge", "rebase"},
+		{"rebase-apply", "rebase"},
+		{"sequencer", "cherry-pick or revert"},
+	} {
+		p, err := out(root, "rev-parse", "--git-path", st.path)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(root, p)
+		}
+		if _, err := os.Stat(p); err == nil {
+			return st.op, nil
+		} else if !os.IsNotExist(err) {
+			return "", err
+		}
+	}
+	return "", nil
 }
 
 // rollback returns root to start with a clean index and verifies it.

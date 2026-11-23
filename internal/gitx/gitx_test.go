@@ -543,3 +543,68 @@ func TestDirty(t *testing.T) {
 		t.Fatalf("untracked: %v %v", d, err)
 	}
 }
+
+// A git operation the user has in progress in Root must not be touched: the
+// rollback's cherry-pick --abort / reset --merge would clobber it.
+func TestMergeRefusesOperationInProgress(t *testing.T) {
+	cases := map[string]func(t *testing.T, dir string){
+		"cherry-pick": func(t *testing.T, dir string) {
+			git(t, dir, "checkout", "-q", "-b", "other")
+			write(t, dir, "a.txt", "other\n")
+			git(t, dir, "commit", "-q", "-am", "other")
+			git(t, dir, "checkout", "-q", "main")
+			write(t, dir, "a.txt", "mine\n")
+			git(t, dir, "commit", "-q", "-am", "mine")
+			if exec.Command("git", "-C", dir, "cherry-pick", "other").Run() == nil {
+				t.Fatal("cherry-pick did not stop")
+			}
+		},
+		"rebase": func(t *testing.T, dir string) {
+			git(t, dir, "checkout", "-q", "-b", "other")
+			write(t, dir, "a.txt", "other\n")
+			git(t, dir, "commit", "-q", "-am", "other")
+			git(t, dir, "checkout", "-q", "main")
+			write(t, dir, "a.txt", "mine\n")
+			git(t, dir, "commit", "-q", "-am", "mine")
+			git(t, dir, "checkout", "-q", "other")
+			if exec.Command("git", "-C", dir, "rebase", "main").Run() == nil {
+				t.Fatal("rebase did not stop")
+			}
+		},
+		// Stopped without a conflict: the index is clean.
+		"rebase/clean-stop": func(t *testing.T, dir string) {
+			git(t, dir, "checkout", "-q", "-b", "other")
+			write(t, dir, "o.txt", "other\n")
+			git(t, dir, "add", "o.txt")
+			git(t, dir, "commit", "-q", "-m", "other")
+			git(t, dir, "checkout", "-q", "main")
+			write(t, dir, "m.txt", "mine\n")
+			git(t, dir, "add", "m.txt")
+			git(t, dir, "commit", "-q", "-m", "mine")
+			git(t, dir, "checkout", "-q", "other")
+			if exec.Command("git", "-C", dir, "rebase", "--exec", "false", "main").Run() == nil {
+				t.Fatal("rebase did not stop")
+			}
+		},
+	}
+	for name, begin := range cases {
+		op, _, _ := strings.Cut(name, "/")
+		t.Run(name, func(t *testing.T) {
+			dir := newRepo(t)
+			base := head(t, dir)
+			wt := agentWorktree(t, dir, base)
+			write(t, wt, "b.txt", "b\n")
+			mustCommit(t, wt, "A1")
+			begin(t, dir)
+			before := state(t, dir)
+			err := Merge(dir, base, "sirb/x", false)
+			want := "a git " + op + " is in progress in " + dir + "; finish or abort it, then merge again"
+			if err == nil || err.Error() != want {
+				t.Fatalf("err = %v, want %q", err, want)
+			}
+			if !reflect.DeepEqual(before, state(t, dir)) {
+				t.Fatal("state changed")
+			}
+		})
+	}
+}
