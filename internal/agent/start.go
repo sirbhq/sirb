@@ -163,7 +163,7 @@ func Start(o StartOpts) (rec Record, err error) {
 // record. A failure after the window exists closes it again.
 func openWindow(c *tmux.Client, rec Record, sirb string, extraEnv map[string]string, apply func(*Record)) (string, error) {
 	tenv := map[string]string{"SIRB_AGENT": rec.ID(), "SIRB_BIN": sirb}
-	for _, k := range []string{"SIRB_HOME", "SIRB_KEYCHAIN_SERVICE", "PATH"} {
+	for _, k := range []string{"SIRB_HOME", "SIRB_KEYCHAIN_SERVICE", "SIRB_TMUX_SOCKET", "PATH"} {
 		if v := os.Getenv(k); v != "" {
 			tenv[k] = v
 		}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sirbhq/sirb/internal/agent"
 	"github.com/sirbhq/sirb/internal/config"
+	"github.com/sirbhq/sirb/internal/testenv"
 	"github.com/sirbhq/sirb/internal/tmux"
 )
 
@@ -30,7 +31,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	SirbBinary = func() (string, error) { return sirbBin, nil }
-	code := m.Run()
+	code := testenv.Main(m)
 	os.RemoveAll(dir)
 	os.Exit(code)
 }

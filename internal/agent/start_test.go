@@ -12,6 +12,7 @@ import (
 
 	"github.com/sirbhq/sirb/internal/config"
 	"github.com/sirbhq/sirb/internal/logins"
+	"github.com/sirbhq/sirb/internal/testenv"
 	"github.com/sirbhq/sirb/internal/tmux"
 	"github.com/sirbhq/sirb/internal/workspace"
 )
@@ -30,7 +31,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	localFull = func() (bool, string, error) { return false, "", nil } // never depend on this machine's load
-	code := m.Run()
+	code := testenv.Main(m)
 	os.RemoveAll(dir)
 	os.Exit(code)
 }
@@ -65,7 +66,7 @@ func newEnv(t *testing.T) *env {
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fake := "#!/bin/sh\necho \"ARGV: $0 $*\"\necho \"TOKENLEN: ${#CLAUDE_CODE_OAUTH_TOKEN}\"\n\"$SIRB_BIN\" hook done\nsleep 60\n"
+	fake := "#!/bin/sh\necho \"ARGV: $0 $*\"\necho \"TOKENLEN: ${#CLAUDE_CODE_OAUTH_TOKEN}\"\necho \"SOCKET: $SIRB_TMUX_SOCKET\"\n\"$SIRB_BIN\" hook done\nsleep 60\n"
 	writeFile(t, filepath.Join(bin, "claude"), fake, 0o755)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
@@ -155,6 +156,17 @@ func TestStartEndToEnd(t *testing.T) {
 	}
 	if got.State != Done {
 		t.Fatalf("state after hook done = %s", got.State)
+	}
+}
+
+// The Agent's window runs sirb (hooks, exec-agent); it must talk to the same
+// tmux server, never the default one.
+func TestWindowEnvKeepsTmuxSocket(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("SIRB_TMUX_SOCKET", "sirb-test-window-env")
+	r := e.start(t, "fix the login")
+	if out := e.waitCapture(t, r, "SOCKET:"); !strings.Contains(out, "SOCKET: sirb-test-window-env") {
+		t.Fatalf("SIRB_TMUX_SOCKET not in the window's env:\n%s", out)
 	}
 }
 
