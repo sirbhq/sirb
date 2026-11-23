@@ -391,7 +391,7 @@ Out of scope for wave 1 (later plans): Owned and Cloud Machines, the Machine Hel
 
 **Files:**
 - Create: `internal/dash/dash.go`, `internal/tui/sidebar.go`, `internal/tui/style.go`, `internal/cli/dash.go`
-- Modify: `internal/tmux/conf.go` (key bindings)
+- Modify: `internal/tmux/conf.go` (key bindings), `internal/cli/stop.go`, `internal/cli/rm.go` (call `dash.Release` first)
 - Test: `internal/dash/dash_test.go`, `internal/tui/sidebar_test.go`
 
 **Interfaces:**
@@ -400,7 +400,7 @@ Out of scope for wave 1 (later plans): Owned and Cloud Machines, the Machine Hel
   - `dash.Open(c *tmux.Client) error`: ensures session `dash` exists, then attaches (or `switch-client` when already inside tmux). On first creation, window 0 gets pane 0 running `sirb sidebar` (left, 34 columns) and pane 1 running `sirb blank` (prints `select an agent ↑↓ enter · ctrl+b n new agent`).
   - `dash.Show(c, agentID string) error`: puts the Agent's pane into the target slot. Slots are the placeholder pane IDs, recorded in `$SIRB_HOME/dash.json` as `{"slots": {"<placeholderPaneID>": "<agentPaneID or empty>"}}`. The target slot is the one holding tmux's last-active pane in window `dash:0`, or the first slot. To show: if the slot holds agent pane P, `Swap(P, placeholder)` to send it home first. If the new agent's pane is already shown in another slot, focus that slot instead. Then `Swap(newPane, placeholder)`. Then MarkSeen.
   - `dash.Split(c, vertical bool) error`: splits the target slot's visible pane, starts `sirb blank` in the new pane, and records it as a new empty slot.
-  - Before an Agent is stopped or removed, `agent.Stop` and `agent.Remove` call `dash.Release(c, paneID)` (no-op if it isn't shown) so the pane goes home first.
+  - `dash.Release(c, paneID) error` (no-op if it isn't shown) sends a shown pane home. The `stop` and `rm` commands and the sidebar's `x` call it before `agent.Stop`/`agent.Remove`. Keep this call in `internal/cli` and the sidebar, not in `agent`, because `dash` already imports `agent`.
 - **Key bindings in `tmux.Conf`** (all under prefix `C-b`):
   - `n` → `display-popup -E -w 72 -h 14 "<sirb> new --prompt"`. `--prompt` asks for the CLI (default: the last used) and the task on stdin, then starts the Agent and Shows it.
   - `o` → `display-popup -E -w 95% -h 85% "<sirb> overview"`
