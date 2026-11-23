@@ -1,0 +1,360 @@
+package gitx
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return string(out)
+}
+
+func write(t *testing.T, dir, name, content string) {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func isolate(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+}
+
+// initRepo makes a repo on branch main without any commit.
+func initRepo(t *testing.T) string {
+	t.Helper()
+	isolate(t)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "init", "-b", "main")
+	git(t, dir, "config", "user.name", "Test")
+	git(t, dir, "config", "user.email", "test@example.com")
+	git(t, dir, "config", "commit.gpgsign", "false")
+	return dir
+}
+
+// newRepo makes a repo with one commit containing a.txt.
+func newRepo(t *testing.T) string {
+	t.Helper()
+	dir := initRepo(t)
+	write(t, dir, "a.txt", "one\ntwo\nthree\n")
+	git(t, dir, "add", "-A")
+	git(t, dir, "commit", "-m", "init")
+	return dir
+}
+
+func head(t *testing.T, dir string) string {
+	return strings.TrimSpace(git(t, dir, "rev-parse", "HEAD"))
+}
+
+func TestBaseCleanIsHEAD(t *testing.T) {
+	dir := newRepo(t)
+	base, err := Base(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base != head(t, dir) {
+		t.Fatalf("base %s != HEAD %s", base, head(t, dir))
+	}
+}
+
+func TestBaseIncludesUntrackedAndLeavesIndexAlone(t *testing.T) {
+	dir := newRepo(t)
+	write(t, dir, ".gitignore", ".env\n")
+	git(t, dir, "add", ".gitignore")
+	git(t, dir, "commit", "-m", "ignore")
+	write(t, dir, "stashed.txt", "x\n")
+	git(t, dir, "add", "stashed.txt")
+	git(t, dir, "stash")
+
+	write(t, dir, "a.txt", "one\nTWO\nthree\n") // modified tracked, unstaged
+	write(t, dir, "staged.txt", "staged\n")
+	git(t, dir, "add", "staged.txt")
+	write(t, dir, "notes.md", "notes\n")
+	write(t, dir, ".env", "SECRET=1\n")
+
+	snap := func() []string {
+		return []string{
+			git(t, dir, "status", "--porcelain"),
+			git(t, dir, "diff", "--cached"),
+			git(t, dir, "ls-files", "-s"),
+			git(t, dir, "stash", "list"),
+			git(t, dir, "rev-parse", "refs/stash"),
+			git(t, dir, "rev-parse", "HEAD"),
+		}
+	}
+	before := snap()
+
+	base, err := Base(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base == head(t, dir) {
+		t.Fatal("base should be a temp commit, not HEAD")
+	}
+	if got := git(t, dir, "show", base+":a.txt"); got != "one\nTWO\nthree\n" {
+		t.Fatalf("modification missing: %q", got)
+	}
+	files := git(t, dir, "ls-tree", "-r", "--name-only", base)
+	for _, want := range []string{"staged.txt", "notes.md"} {
+		if !strings.Contains(files, want) {
+			t.Errorf("%s missing from base tree:\n%s", want, files)
+		}
+	}
+	if strings.Contains(files, ".env") {
+		t.Errorf(".env must not be in base tree:\n%s", files)
+	}
+	if parent := strings.TrimSpace(git(t, dir, "rev-parse", base+"^")); parent != head(t, dir) {
+		t.Errorf("parent %s != HEAD", parent)
+	}
+	if subj := strings.TrimSpace(git(t, dir, "log", "-1", "--format=%s", base)); subj != "sirb: uncommitted changes" {
+		t.Errorf("subject %q", subj)
+	}
+
+	after := snap()
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("repo state changed\nbefore: %q\nafter:  %q", before, after)
+	}
+}
+
+func TestBaseNoCommits(t *testing.T) {
+	dir := initRepo(t)
+	_, err := Base(dir)
+	if !errors.Is(err, ErrNoCommits) {
+		t.Fatalf("got %v", err)
+	}
+	if !strings.Contains(err.Error(), "make a first commit, then run sirb again") {
+		t.Fatalf("message: %v", err)
+	}
+}
+
+func TestWorktreeOnBranch(t *testing.T) {
+	dir := newRepo(t)
+	write(t, dir, "a.txt", "changed\n")
+	base, err := Base(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(t.TempDir(), "wt")
+	if err := AddWorktree(dir, wt, "sirb/x", base); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(wt); err != nil {
+		t.Fatal(err)
+	}
+	if b := strings.TrimSpace(git(t, wt, "rev-parse", "--abbrev-ref", "HEAD")); b != "sirb/x" {
+		t.Fatalf("branch %q", b)
+	}
+	got, _ := os.ReadFile(filepath.Join(wt, "a.txt"))
+	if string(got) != "changed\n" {
+		t.Fatalf("content %q", got)
+	}
+	if err := RemoveWorktree(dir, wt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(wt); !os.IsNotExist(err) {
+		t.Fatalf("worktree still exists: %v", err)
+	}
+}
+
+func TestCommitAllNoop(t *testing.T) {
+	dir := newRepo(t)
+	wt := filepath.Join(t.TempDir(), "wt")
+	if err := AddWorktree(dir, wt, "sirb/x", head(t, dir)); err != nil {
+		t.Fatal(err)
+	}
+	ok, err := CommitAll(wt, "msg")
+	if err != nil || ok {
+		t.Fatalf("clean: %v %v", ok, err)
+	}
+	write(t, wt, "new.txt", "n\n")
+	ok, err = CommitAll(wt, "agent work")
+	if err != nil || !ok {
+		t.Fatalf("dirty: %v %v", ok, err)
+	}
+	if s := strings.TrimSpace(git(t, wt, "log", "-1", "--format=%s")); s != "agent work" {
+		t.Fatalf("subject %q", s)
+	}
+}
+
+// agentSetup: user has uncommitted U, agent commits A1 and A2 in a worktree.
+func agentSetup(t *testing.T) (dir, base string) {
+	dir = newRepo(t)
+	write(t, dir, "u.txt", "user work\n") // U, uncommitted
+	base, err := Base(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(t.TempDir(), "wt")
+	if err := AddWorktree(dir, wt, "sirb/x", base); err != nil {
+		t.Fatal(err)
+	}
+	write(t, wt, "a1.txt", "a1\n")
+	if ok, err := CommitAll(wt, "A1"); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	write(t, wt, "a2.txt", "a2\n")
+	if ok, err := CommitAll(wt, "A2"); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	return dir, base
+}
+
+func TestMergeOnlyAgentCommits(t *testing.T) {
+	for _, squash := range []bool{false, true} {
+		t.Run("squash="+strconv.FormatBool(squash), func(t *testing.T) {
+			dir, base := agentSetup(t)
+			// Park U: it is untracked, cherry-pick does not touch it.
+			start := head(t, dir)
+			if err := Merge(dir, base, "sirb/x", squash); err != nil {
+				t.Fatal(err)
+			}
+			n := strings.TrimSpace(git(t, dir, "rev-list", "--count", start+"..HEAD"))
+			want := "2"
+			if squash {
+				want = "1"
+			}
+			if n != want {
+				t.Fatalf("new commits = %s, want %s", n, want)
+			}
+			files := strings.Fields(git(t, dir, "diff", "--name-only", start, "HEAD"))
+			if !reflect.DeepEqual(files, []string{"a1.txt", "a2.txt"}) {
+				t.Fatalf("combined diff files %v", files)
+			}
+			if squash {
+				if s := strings.TrimSpace(git(t, dir, "log", "-1", "--format=%s")); s != "sirb: sirb/x" {
+					t.Fatalf("subject %q", s)
+				}
+			}
+			if strings.Contains(git(t, dir, "ls-tree", "-r", "--name-only", "HEAD"), "u.txt") {
+				t.Fatal("U was committed")
+			}
+			if _, err := os.Stat(filepath.Join(dir, "u.txt")); err != nil {
+				t.Fatal("U vanished")
+			}
+		})
+	}
+}
+
+func TestMergeNothingToDo(t *testing.T) {
+	dir := newRepo(t)
+	wt := filepath.Join(t.TempDir(), "wt")
+	base := head(t, dir)
+	if err := AddWorktree(dir, wt, "sirb/x", base); err != nil {
+		t.Fatal(err)
+	}
+	if err := Merge(dir, base, "sirb/x", true); err != nil {
+		t.Fatal(err)
+	}
+	if head(t, dir) != base {
+		t.Fatal("HEAD moved")
+	}
+}
+
+func TestMergeConflictAbortsCleanly(t *testing.T) {
+	for _, squash := range []bool{false, true} {
+		t.Run("squash="+strconv.FormatBool(squash), func(t *testing.T) {
+			dir := newRepo(t)
+			base := head(t, dir)
+			wt := filepath.Join(t.TempDir(), "wt")
+			if err := AddWorktree(dir, wt, "sirb/x", base); err != nil {
+				t.Fatal(err)
+			}
+			write(t, wt, "b.txt", "fine\n")
+			CommitAll(wt, "A1")
+			write(t, wt, "a.txt", "one\nagent\nthree\n")
+			CommitAll(wt, "A2")
+
+			write(t, dir, "a.txt", "one\nuser\nthree\n")
+			git(t, dir, "commit", "-am", "user edit")
+			start := head(t, dir)
+			before := git(t, dir, "status", "--porcelain")
+
+			err := Merge(dir, base, "sirb/x", squash)
+			var ce *ConflictError
+			if !errors.As(err, &ce) {
+				t.Fatalf("got %v", err)
+			}
+			if !reflect.DeepEqual(ce.Files, []string{"a.txt"}) {
+				t.Fatalf("files %v", ce.Files)
+			}
+			if after := git(t, dir, "status", "--porcelain"); after != before {
+				t.Fatalf("status changed: %q -> %q", before, after)
+			}
+			if head(t, dir) != start {
+				t.Fatal("HEAD moved")
+			}
+			for _, f := range []string{"CHERRY_PICK_HEAD"} {
+				if exec.Command("git", "-C", dir, "rev-parse", "--verify", "-q", f).Run() == nil {
+					t.Fatalf("%s still present", f)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(dir, ".git", "sequencer")); err == nil {
+				t.Fatal("sequencer still present")
+			}
+		})
+	}
+}
+
+func TestMergeDirtyTreeSurfacesGitError(t *testing.T) {
+	dir := newRepo(t)
+	base := head(t, dir)
+	wt := filepath.Join(t.TempDir(), "wt")
+	if err := AddWorktree(dir, wt, "sirb/x", base); err != nil {
+		t.Fatal(err)
+	}
+	write(t, wt, "a.txt", "one\nagent\nthree\n")
+	CommitAll(wt, "A1")
+	write(t, dir, "a.txt", "one\nuser dirty\nthree\n")
+	err := Merge(dir, base, "sirb/x", false)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	var ce *ConflictError
+	if errors.As(err, &ce) {
+		t.Fatalf("should not be conflict error: %v", err)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, "a.txt"))
+	if string(got) != "one\nuser dirty\nthree\n" {
+		t.Fatalf("user file changed: %q", got)
+	}
+}
+
+func TestDiffStat(t *testing.T) {
+	dir := newRepo(t)
+	base := head(t, dir)
+	wt := filepath.Join(t.TempDir(), "wt")
+	if err := AddWorktree(dir, wt, "sirb/x", base); err != nil {
+		t.Fatal(err)
+	}
+	write(t, wt, "a.txt", "one\nTWO\nthree\nfour\nfive\n") // -1 (two) +3
+	CommitAll(wt, "edit")
+	a, r, err := DiffStat(dir, base, "sirb/x")
+	if err != nil || a != 3 || r != 1 {
+		t.Fatalf("got %d %d %v", a, r, err)
+	}
+	d, err := Diff(dir, base, "sirb/x")
+	if err != nil || !strings.Contains(d, "+TWO") {
+		t.Fatalf("diff %q %v", d, err)
+	}
+}
