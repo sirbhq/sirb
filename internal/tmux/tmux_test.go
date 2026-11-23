@@ -1,0 +1,137 @@
+package tmux
+
+import (
+	"fmt"
+	"math/rand"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func newTestClient(t *testing.T) *Client {
+	t.Helper()
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	c := &Client{
+		Socket:   fmt.Sprintf("sirb-test-%d", rand.Int63()),
+		ConfPath: filepath.Join(t.TempDir(), "tmux.conf"),
+	}
+	t.Cleanup(func() { exec.Command("tmux", "-L", c.Socket, "kill-server").Run() })
+	if err := c.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for i := 0; i < 50; i++ {
+		if ok() {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func TestMissingTmux(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	if _, err := New(); err != ErrNoTmux {
+		t.Fatalf("err = %v, want ErrNoTmux", err)
+	}
+}
+
+func TestParseVersion(t *testing.T) {
+	cases := map[string]bool{
+		"tmux 3.8": true, "tmux 3.3a": true, "tmux next-3.4": true, "tmux 3.2": false,
+		"tmux 2.9": false, "tmux 10.0": true, "garbage": true,
+	}
+	for in, want := range cases {
+		if got := versionOK(in); got != want {
+			t.Errorf("versionOK(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+func TestEnsureSessions(t *testing.T) {
+	c := newTestClient(t)
+	c.WatchCmd = []string{"sh", "-c", "sleep 30"}
+	if err := c.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	out, err := c.Run("list-sessions", "-F", "#{session_name}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "agents") || !strings.Contains(out, "_sirb") {
+		t.Fatalf("sessions = %q", out)
+	}
+	if _, err := os.Stat(c.ConfPath); err != nil {
+		t.Fatalf("conf not written: %v", err)
+	}
+}
+
+func TestWindowLifecycle(t *testing.T) {
+	c := newTestClient(t)
+	pane, err := c.NewWindow("agents", "a1", t.TempDir(), []string{"sh", "-c", "echo hello $FOO; sleep 30"}, map[string]string{"FOO": "bar"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "output", func() bool {
+		s, _ := c.Capture(pane, 50)
+		return strings.Contains(s, "hello bar")
+	})
+	if !c.PaneAlive(pane) {
+		t.Fatal("pane should be alive")
+	}
+	if pid, err := c.PanePID(pane); err != nil || pid <= 0 {
+		t.Fatalf("pid = %d, %v", pid, err)
+	}
+	if err := c.Kill(pane); err != nil {
+		t.Fatal(err)
+	}
+	if c.PaneAlive(pane) {
+		t.Fatal("pane should be gone")
+	}
+}
+
+func TestDeadPaneNotAlive(t *testing.T) {
+	c := newTestClient(t)
+	pane, err := c.NewWindow("agents", "d1", t.TempDir(), []string{"true"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "pane death", func() bool { return !c.PaneAlive(pane) })
+	if out, err := c.Run("display", "-p", "-t", pane, "#{pane_id}"); err != nil || strings.TrimSpace(out) != pane {
+		t.Fatalf("pane should remain: %q %v", out, err)
+	}
+}
+
+func TestSwap(t *testing.T) {
+	c := newTestClient(t)
+	if _, err := c.Run("new-session", "-d", "-s", "other", "sleep 30"); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := c.NewWindow("agents", "a", t.TempDir(), []string{"sleep", "30"}, nil)
+	b, err := c.NewWindow("other", "b", t.TempDir(), []string{"sleep", "30"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := func(p string) string {
+		o, _ := c.Run("display", "-p", "-t", p, "#{session_name}")
+		return strings.TrimSpace(o)
+	}
+	if sess(a) != "agents" || sess(b) != "other" {
+		t.Fatal("bad setup")
+	}
+	if err := c.Swap(a, b); err != nil {
+		t.Fatal(err)
+	}
+	if sess(a) != "other" || sess(b) != "agents" {
+		t.Fatalf("after swap a=%s b=%s", sess(a), sess(b))
+	}
+}
