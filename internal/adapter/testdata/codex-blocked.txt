@@ -1,0 +1,32 @@
+# source: https://github.com/openai/codex/blob/main/codex-rs/tui/src/chatwidget/snapshots/codex_tui__chatwidget__tests__approval_modal_exec.snap, checked 2026-11-23
+╭──────────────────────────────────────────────────╮
+│ >_ OpenAI Codex                                  │
+│                                                  │
+│ model:     gpt-5-codex   /model to change        │
+│ directory: ~/.sirb/w/shop-api/fix-login          │
+╰──────────────────────────────────────────────────╯
+
+› fix the login bug: sessions expire too early
+
+• Explored
+  └ Search maxAge in src
+    Read session.ts
+
+• The cookie maxAge is set in seconds but Express expects milliseconds.
+  I'll fix that and run the tests.
+
+• Edited src/auth/session.ts (+1 -1)
+
+
+  Would you like to run the following command?
+
+  Reason: run the auth tests to confirm the fix
+
+  $ pnpm vitest run src/auth
+
+
+› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for commands that start with `pnpm vitest run` (p)
+  3. No, and tell Codex what to do differently (esc)
+
+  Press enter to confirm or esc to cancel

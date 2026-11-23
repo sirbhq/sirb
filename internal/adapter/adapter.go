@@ -1,0 +1,125 @@
+// Package adapter knows, per Agent CLI, how to launch it, translate
+// Permission Rules into its own settings, wire sirb's hooks, and spot a
+// permission prompt on its screen.
+package adapter
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+// Adapter is one Agent CLI.
+type Adapter interface {
+	Name() string   // "claude", "codex", "gemini", "opencode"
+	Binary() string // executable looked up on PATH
+	// Prepare writes files into dir (the Agent's .d dir) and returns extra
+	// env and args. allow holds the Workspace's Permission Rules; hook is the
+	// absolute path to the running sirb binary. It never adds a Provider
+	// Login: exec-agent does that.
+	Prepare(dir string, allow []string, hook string) (env map[string]string, args []string, err error)
+	Command(task string, resume bool) []string // argv without Prepare's args
+	Blocked(screen string) bool                // fallback terminal watching
+	HasHooks() bool                            // true if Prepare wires hook for blocked/done/working
+}
+
+var all = []Adapter{claude{}, codex{}, gemini{}, opencode{}}
+
+// Get returns the adapter for an Agent CLI name.
+func Get(name string) (Adapter, error) {
+	names := make([]string, len(all))
+	for i, a := range all {
+		if a.Name() == name {
+			return a, nil
+		}
+		names[i] = a.Name()
+	}
+	return nil, fmt.Errorf("unknown agent CLI %q (supported: %s)", name, strings.Join(names, ", "))
+}
+
+// screenLines is how much of the bottom of the screen Blocked looks at, so
+// a prompt that has scrolled away doesn't count.
+const screenLines = 15
+
+// blockedBy reports whether any pattern matches the last screenLines
+// non-empty lines of screen. Fixture provenance lines ("# source: ...") are
+// ignored.
+func blockedBy(patterns []*regexp.Regexp, screen string) bool {
+	var lines []string
+	for _, l := range strings.Split(screen, "\n") {
+		if strings.TrimSpace(l) == "" || strings.HasPrefix(l, "# source:") {
+			continue
+		}
+		lines = append(lines, l)
+	}
+	if len(lines) > screenLines {
+		lines = lines[len(lines)-screenLines:]
+	}
+	tail := strings.Join(lines, "\n")
+	for _, p := range patterns {
+		if p.MatchString(tail) {
+			return true
+		}
+	}
+	return false
+}
+
+// hookCommand is the shell command line "<hook> hook <event>", with the sirb
+// path single-quoted when it holds anything a shell would split or expand.
+func hookCommand(hook, event string) string {
+	return shellQuote(hook) + " hook " + event
+}
+
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+func shellQuote(s string) string {
+	if shellSafe.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// withTask returns argv with task appended when it is not empty.
+func withTask(argv []string, task string) []string {
+	if task == "" {
+		return argv
+	}
+	return append(argv, task)
+}
+
+// hookGroup is one matcher group in the settings-file hook shape shared by
+// Claude Code and Gemini CLI: {"matcher": ..., "hooks": [{"type": "command",
+// "command": ...}]}.
+type hookGroup struct {
+	Matcher string        `json:"matcher,omitempty"`
+	Hooks   []hookHandler `json:"hooks"`
+}
+
+type hookHandler struct {
+	Type    string `json:"type"`
+	Command string `json:"command"`
+}
+
+func commandHook(matcher, hook, event string) []hookGroup {
+	return []hookGroup{{Matcher: matcher, Hooks: []hookHandler{{Type: "command", Command: hookCommand(hook, event)}}}}
+}
+
+// writeJSON writes v as indented JSON to dir/name and returns the path.
+func writeJSON(dir, name string, v any) (string, error) {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	return writeFile(dir, name, append(b, '\n'))
+}
+
+func writeFile(dir, name string, b []byte) (string, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, name)
+	return path, os.WriteFile(path, b, 0o600)
+}

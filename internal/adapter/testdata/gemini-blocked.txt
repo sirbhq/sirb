@@ -1,0 +1,32 @@
+# source: https://github.com/google-gemini/gemini-cli/blob/main/packages/cli/src/ui/components/messages/__snapshots__/ToolConfirmationMessage.test.tsx.snap, checked 2026-11-23
+ ███            █████████  ██████████ ██████   ██████ █████ ██████   █████ █████
+░░░███         ███░░░░░███░░███░░░░░█░░██████ ██████ ░░███ ░░██████ ░░███ ░░███
+
+Tips for getting started:
+1. Ask questions, edit files, or run commands.
+2. Be specific for the best results.
+
+> fix the login bug: sessions expire too early
+
+✦ I'll look at how sessions are created.
+
+ ╭──────────────────────────────────────────────────────────────────────────╮
+ │ ✓  SearchText 'maxAge' within src                                        │
+ │                                                                          │
+ │    Found 3 matches                                                       │
+ ╰──────────────────────────────────────────────────────────────────────────╯
+✦ The cookie maxAge is in seconds; Express expects milliseconds. Fixing it
+  and running the tests.
+
+ ╭──────────────────────────────────────────────────────────────────────────╮
+ │ ?  Shell pnpm vitest run src/auth                                        │
+ │                                                                          │
+ │ pnpm vitest run src/auth                                                 │
+ ╰──────────────────────────────────────────────────────────────────────────╯
+ Allow execution of [Shell]?
+
+ ● 1. Allow once
+   2. Allow for this session
+   3. No, suggest changes (esc)
+
+~/.sirb/w/shop-api/fix-login (sirb/fix-login*)   no sandbox   gemini-2.5-pro
