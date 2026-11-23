@@ -96,11 +96,57 @@ func TestAuthRm(t *testing.T) {
 	if _, err := runAuth(t, "", "auth", "rm", "claude"); err == nil || err.Error() != "no login saved for claude" {
 		t.Fatalf("err = %v", err)
 	}
-	runAuth(t, "x\n", "auth", "add", "claude")
+	if _, err := runAuth(t, "x\n", "auth", "add", "claude"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runAuth(t, "", "auth", "rm", "_index"); err == nil || !strings.Contains(err.Error(), "claude, codex, gemini, opencode") {
+		t.Fatalf("err = %v", err)
+	}
+	if l, _ := logins.List(); len(l) != 1 {
+		t.Fatalf("index damaged: %v", l)
+	}
 	if _, err := runAuth(t, "", "auth", "rm", "claude"); err != nil {
 		t.Fatal(err)
 	}
 	if l, _ := logins.List(); len(l) != 0 {
 		t.Fatal(l)
+	}
+}
+
+func TestAuthAddJSONAndNoSecretOutput(t *testing.T) {
+	keyring.MockInit()
+	const secret = "tok-very-secret"
+	var out, errb bytes.Buffer
+	cmd := Root()
+	cmd.SetOut(&out)
+	cmd.SetErr(&errb)
+	cmd.SetIn(strings.NewReader(secret + "\n"))
+	cmd.SetArgs([]string{"auth", "add", "claude", "--json"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]string
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("stdout not JSON: %q %v", out.String(), err)
+	}
+	if !strings.Contains(errb.String(), "claude setup-token") {
+		t.Fatalf("hint missing from stderr: %q", errb.String())
+	}
+	if strings.Contains(out.String()+errb.String(), secret) {
+		t.Fatal("secret printed")
+	}
+}
+
+func TestAuthAddNoTrailingNewlineAndBadEnvNotEchoed(t *testing.T) {
+	keyring.MockInit()
+	if _, err := runAuth(t, "abc", "auth", "add", "codex"); err != nil {
+		t.Fatal(err)
+	}
+	if _, s, _, _ := logins.Get("codex"); s != "abc" {
+		t.Fatalf("secret = %q", s)
+	}
+	_, err := runAuth(t, "x\n", "auth", "add", "codex", "--env", "sk-leaky-token")
+	if err == nil || strings.Contains(err.Error(), "sk-leaky-token") {
+		t.Fatalf("err = %v", err)
 	}
 }

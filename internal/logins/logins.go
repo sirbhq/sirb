@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 
 	"github.com/zalando/go-keyring"
 )
@@ -41,6 +42,9 @@ type entry struct {
 
 // Set saves the Provider Login for cli and records it in the index.
 func Set(cli, envVar, secret string) error {
+	if err := checkName(cli); err != nil {
+		return err
+	}
 	b, err := json.Marshal(entry{Env: envVar, Secret: secret})
 	if err != nil {
 		return err
@@ -95,6 +99,9 @@ func List() ([]string, error) {
 
 // Remove deletes the login for cli and drops it from the index.
 func Remove(cli string) error {
+	if err := checkName(cli); err != nil {
+		return err
+	}
 	err := keyring.Delete(service(), cli)
 	if errors.Is(err, keyring.ErrNotFound) {
 		return fmt.Errorf("%w for %s", ErrNotFound, cli)
@@ -122,4 +129,12 @@ func writeIndex(names []string) error {
 		return err
 	}
 	return keyring.Set(service(), indexAccount, string(b))
+}
+
+// checkName rejects reserved names such as the _index account.
+func checkName(cli string) error {
+	if cli == "" || strings.HasPrefix(cli, "_") {
+		return fmt.Errorf("invalid CLI name %q", cli)
+	}
+	return nil
 }

@@ -54,3 +54,14 @@ func TestServiceFromEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReservedNames(t *testing.T) {
+	keyring.MockInit()
+	Set("claude", "A", "x")
+	if Set("_index", "A", "x") == nil || Remove("_index") == nil {
+		t.Fatal("expected rejection")
+	}
+	if got, _ := List(); !reflect.DeepEqual(got, []string{"claude"}) {
+		t.Fatalf("List = %v", got)
+	}
+}

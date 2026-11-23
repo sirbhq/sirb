@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"strings"
@@ -67,6 +68,9 @@ func init() {
 		Short: "Remove a saved Provider Login",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if _, known := logins.DefaultEnv[args[0]]; !known {
+				return unknownCLI(args[0])
+			}
 			err := logins.Remove(args[0])
 			if errors.Is(err, logins.ErrNotFound) {
 				return fmt.Errorf("no login saved for %s", args[0])
@@ -82,6 +86,10 @@ func init() {
 	root.AddCommand(auth)
 }
 
+func unknownCLI(cli string) error {
+	return fmt.Errorf("unknown CLI %q; supported: %s", cli, supportedCLIs)
+}
+
 func runAuthAdd(cmd *cobra.Command, args []string) error {
 	// Root() does not reset local flags, so do it here.
 	f := cmd.Flags().Lookup("env")
@@ -90,20 +98,20 @@ func runAuthAdd(cmd *cobra.Command, args []string) error {
 	cli := args[0]
 	defEnv, known := logins.DefaultEnv[cli]
 	if !known {
-		return fmt.Errorf("unknown CLI %q; supported: %s", cli, supportedCLIs)
+		return unknownCLI(cli)
 	}
 	env := defEnv
 	if f.Changed {
 		env = f.Value.String()
 		if !envName.MatchString(env) {
-			return fmt.Errorf("invalid --env %q; must match %s", env, envName)
+			return fmt.Errorf("invalid --env; must match %s", envName)
 		}
 	}
 	if env == "" {
 		return fmt.Errorf("%s needs --env, e.g. --env ANTHROPIC_API_KEY", cli)
 	}
 	if cli == "claude" {
-		fmt.Fprintln(cmd.OutOrStdout(), "Run: claude setup-token   then paste the token here")
+		fmt.Fprintln(cmd.ErrOrStderr(), "Run: claude setup-token   then paste the token here")
 	}
 	secret, err := readSecret(cmd)
 	if err != nil {
@@ -131,7 +139,7 @@ func readSecret(cmd *cobra.Command) (string, error) {
 		return strings.TrimSpace(string(b)), nil
 	}
 	line, err := bufio.NewReader(in).ReadString('\n')
-	if err != nil && line == "" && err.Error() != "EOF" {
+	if err != nil && !errors.Is(err, io.EOF) {
 		return "", err
 	}
 	return strings.TrimSpace(line), nil
