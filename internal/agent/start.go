@@ -145,6 +145,9 @@ func Start(o StartOpts) (rec Record, err error) {
 	if err != nil {
 		return rec, err
 	}
+	if err = o.Tmux.TagPane(pane, rec.ID()); err != nil {
+		return rec, err
+	}
 	rec.PaneID = pane
 	if err = Update(rec.ID(), func(r *Record) { r.PaneID = pane }); err != nil {
 		return rec, err

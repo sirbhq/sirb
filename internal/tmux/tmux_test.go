@@ -155,23 +155,50 @@ func TestCaptureReturnsAtMostLastLines(t *testing.T) {
 	}
 }
 
-func TestPaneState(t *testing.T) {
+func TestPanes(t *testing.T) {
 	c := newTestClient(t)
 	pane, err := c.NewWindow("agents", "ps", t.TempDir(), []string{"sleep", "30"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if alive, err := c.PaneState(pane); !alive || err != nil {
-		t.Fatalf("running pane: %v %v", alive, err)
+	dead, err := c.NewWindow("agents", "pd", t.TempDir(), []string{"true"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.TagPane(pane, "ws/a"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "pane death", func() bool {
+		p, _ := c.Panes()
+		return p[dead].Dead
+	})
+	p, err := c.Panes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p[pane]; got.Dead || got.Agent != "ws/a" {
+		t.Fatalf("running pane = %+v", got)
+	}
+	if got := p[dead]; !got.Dead || got.Agent != "" {
+		t.Fatalf("dead pane = %+v", got)
 	}
 	if err := c.Kill(pane); err != nil {
 		t.Fatal(err)
 	}
-	if alive, err := c.PaneState(pane); alive || err != nil {
-		t.Fatalf("killed pane: %v %v", alive, err)
+	if p, _ := c.Panes(); func() bool { _, ok := p[pane]; return ok }() {
+		t.Fatal("killed pane still listed")
 	}
-	other := &Client{Socket: c.Socket + "-nope", ConfPath: c.ConfPath}
-	if _, err := other.PaneState(pane); err == nil {
-		t.Fatal("no server must be an error, not a dead pane")
+}
+
+func TestPanesServerAbsent(t *testing.T) {
+	c := newTestClient(t)
+	c.Run("kill-server")
+	p, err := c.Panes()
+	if err != nil || len(p) != 0 {
+		t.Fatalf("panes = %v, err = %v", p, err)
+	}
+	other := &Client{Socket: c.Socket + "-never", ConfPath: c.ConfPath}
+	if p, err := other.Panes(); err != nil || len(p) != 0 {
+		t.Fatalf("never-started socket: %v %v", p, err)
 	}
 }

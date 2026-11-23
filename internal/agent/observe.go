@@ -129,6 +129,10 @@ func (w *Watcher) Observe(c *tmux.Client, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	panes, err := c.Panes()
+	if err != nil {
+		return err // tmux failed; try again next pass
+	}
 	var errs []error
 	live := map[string]bool{}
 	for _, r := range recs {
@@ -136,7 +140,7 @@ func (w *Watcher) Observe(c *tmux.Client, now time.Time) error {
 			continue
 		}
 		live[r.ID()] = true
-		if err := w.observeOne(c, r, now); err != nil {
+		if err := w.observeOne(c, panes, r, now); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -148,7 +152,7 @@ func (w *Watcher) Observe(c *tmux.Client, now time.Time) error {
 	return errors.Join(errs...)
 }
 
-func (w *Watcher) observeOne(c *tmux.Client, r Record, now time.Time) error {
+func (w *Watcher) observeOne(c *tmux.Client, panes map[string]tmux.PaneInfo, r Record, now time.Time) error {
 	// set moves the Agent to a new State, but only if the record is still
 	// as it was when this pass read it; otherwise a hook or a restart won.
 	set := func(to State) error {
@@ -168,11 +172,9 @@ func (w *Watcher) observeOne(c *tmux.Client, r Record, now time.Time) error {
 		}
 		return fmt.Errorf("%s: %w", r.ID(), err)
 	}
-	alive, err := c.PaneState(r.PaneID)
-	if err != nil {
-		return wrap(err) // tmux failed; try again next pass
-	}
-	if !alive {
+	// Alive means the pane exists, is not dead, and is still this Agent's:
+	// pane ids restart on a new server, so a reused id carries another tag.
+	if p, ok := panes[r.PaneID]; !ok || p.Dead || p.Agent != r.ID() {
 		return wrap(set(Stopped))
 	}
 	ad, err := adapter.Get(r.CLI)

@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sirbhq/sirb/internal/tmux"
 )
 
 func gitIdentity(t *testing.T) {
@@ -122,16 +120,41 @@ func TestMissingPaneMeansStopped(t *testing.T) {
 	}
 }
 
-func TestTmuxFailureIsNotStopped(t *testing.T) {
+func TestServerGoneMeansStopped(t *testing.T) {
 	e := newEnv(t)
 	r := e.start(t, "x")
-	dead := &tmux.Client{Socket: e.tm.Socket + "-nope", ConfPath: e.tm.ConfPath}
+	e.tm.Run("kill-server")
 	var w Watcher
-	if err := w.Observe(dead, time.Now()); err == nil {
-		t.Fatal("expected the tmux failure to be reported")
+	if err := w.Observe(e.tm, time.Now()); err != nil {
+		t.Fatal(err)
 	}
-	if got, _ := Load(r.ID()); got.State != Working {
+	if got, _ := Load(r.ID()); got.State != Stopped {
 		t.Fatalf("state = %s", got.State)
+	}
+}
+
+func TestReusedPaneIDMeansStopped(t *testing.T) {
+	e := newEnv(t)
+	r := e.start(t, "x")
+	// The pane id now names a pane that belongs to another Agent.
+	if err := e.tm.TagPane(r.PaneID, "ws/someone-else"); err != nil {
+		t.Fatal(err)
+	}
+	var w Watcher
+	if err := w.Observe(e.tm, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := Load(r.ID()); got.State != Stopped {
+		t.Fatalf("state = %s", got.State)
+	}
+}
+
+func TestStartTagsPane(t *testing.T) {
+	e := newEnv(t)
+	r := e.start(t, "x")
+	panes, err := e.tm.Panes()
+	if err != nil || panes[r.PaneID].Agent != r.ID() {
+		t.Fatalf("panes = %+v, err = %v", panes, err)
 	}
 }
 
@@ -240,6 +263,9 @@ func (e *env) codexRecord(t *testing.T, name, script string, state State) Record
 	t.Helper()
 	pane, err := e.tm.NewWindow("agents", "w-"+name, e.root, []string{"sh", "-c", script}, nil)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.tm.TagPane(pane, "ws/"+name); err != nil {
 		t.Fatal(err)
 	}
 	r := Record{Workspace: "ws", Name: name, CLI: "codex", Root: e.root, Worktree: e.root,

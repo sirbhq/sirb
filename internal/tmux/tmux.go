@@ -126,18 +126,53 @@ func (c *Client) PaneAlive(paneID string) bool {
 	return err == nil && strings.TrimSpace(out) == "0"
 }
 
-// PaneState is PaneAlive that tells "the pane is gone or dead" (false, nil)
-// from "tmux itself failed" (an error), so a transient failure isn't taken
-// for a dead pane.
-func (c *Client) PaneState(paneID string) (bool, error) {
-	out, err := c.Run("display", "-p", "-t", paneID, "#{pane_dead}")
+// PaneInfo is what Panes reports about one pane.
+type PaneInfo struct {
+	Dead  bool
+	Agent string // the @sirb_agent option, "" when unset
+}
+
+// Panes lists every pane on the server by pane id. A server that is not
+// running has no panes: that is an empty map, not an error. Other failures
+// are errors.
+func (c *Client) Panes() (map[string]PaneInfo, error) {
+	out, err := c.Run("list-panes", "-a", "-F", "#{pane_id} #{pane_dead} #{@sirb_agent}")
 	if err != nil {
-		if strings.Contains(err.Error(), "can't find pane") {
-			return false, nil
+		if serverAbsent(err) {
+			return map[string]PaneInfo{}, nil
 		}
-		return false, err
+		return nil, err
 	}
-	return strings.TrimSpace(out) == "0", nil
+	panes := map[string]PaneInfo{}
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.SplitN(line, " ", 3)
+		if len(f) < 2 {
+			continue
+		}
+		info := PaneInfo{Dead: f[1] != "0"}
+		if len(f) == 3 {
+			info.Agent = strings.TrimSpace(f[2])
+		}
+		panes[f[0]] = info
+	}
+	return panes, nil
+}
+
+// serverAbsent reports whether err says there is no tmux server on the
+// socket: not started, gone, or its socket file missing.
+func serverAbsent(err error) bool {
+	m := err.Error()
+	return strings.Contains(m, "no server running") ||
+		strings.Contains(m, "error connecting to") ||
+		strings.Contains(m, "No such file or directory")
+}
+
+// TagPane records which Agent owns a pane, in the pane option @sirb_agent.
+// The option follows the pane through swap-pane. Pane ids restart on a new
+// server, so the tag is what tells an Agent's pane from a reused id.
+func (c *Client) TagPane(paneID, agentID string) error {
+	_, err := c.Run("set-option", "-p", "-t", paneID, "@sirb_agent", agentID)
+	return err
 }
 
 // PanePID returns the pid of the pane's process.
