@@ -103,7 +103,8 @@ func AddWorktree(root, path, branch, base string) error {
 	return err
 }
 
-// RemoveWorktree deletes the Worktree at path (the branch is kept).
+// RemoveWorktree deletes the Worktree at path (the branch is kept). Callers
+// must CommitAll first: --force discards uncommitted edits.
 func RemoveWorktree(root, path string) error {
 	if _, err := run(root, nil, "worktree", "remove", "--force", path); err != nil {
 		return err
@@ -163,8 +164,11 @@ func DiffStat(root, base, branch string) (added, removed int, err error) {
 
 // Merge applies only the agent's commits (base..branch) onto the branch
 // checked out in root, as individual commits or, with squash, one commit
-// "sirb: <branch>". On conflict everything is rolled back and a *ConflictError
-// is returned. Any other git failure is surfaced as is.
+// "sirb: <branch>". It is all-or-nothing: it refuses up front when the index
+// has staged changes, and on any failure the branch tip, index and working
+// tree are restored. A conflict returns *ConflictError; any other git failure
+// is returned as is. If the rollback itself fails, the error says the repo
+// needs attention.
 func Merge(root, base, branch string, squash bool) error {
 	n, err := out(root, "rev-list", "--count", base+".."+branch)
 	if err != nil {
@@ -173,33 +177,78 @@ func Merge(root, base, branch string, squash bool) error {
 	if n == "0" {
 		return nil
 	}
-	rng := base + ".." + branch
+	if _, err := run(root, nil, "diff", "--cached", "--quiet"); err == nil {
+		// index clean
+	} else if isExit1(err) {
+		return fmt.Errorf("you have staged changes in %s; commit or unstage them, then merge again", root)
+	} else {
+		return err
+	}
+	start, err := out(root, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+
 	args := []string{"cherry-pick"}
 	if squash {
 		args = append(args, "-n")
 	}
-	if _, pickErr := run(root, nil, append(args, rng)...); pickErr != nil {
-		files, _ := out(root, "diff", "--name-only", "--diff-filter=U")
-		if files == "" {
-			// Dirty files in the way: nothing was started, leave as is. If a
-			// pick is half done for another reason, roll it back.
-			if _, err := run(root, nil, "rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD"); err == nil {
-				run(root, nil, "cherry-pick", "--abort")
-			}
-			return pickErr
+	_, pickErr := run(root, nil, append(args, base+".."+branch)...)
+	if pickErr == nil && squash {
+		if _, err := run(root, nil, "diff", "--cached", "--quiet"); err == nil {
+			return nil // agent commits net to nothing
 		}
-		run(root, nil, "cherry-pick", "--abort") // best effort: clears sequencer state
-		if squash {
-			run(root, nil, "reset", "--merge")
-		}
-		return &ConflictError{Files: strings.Split(files, "\n")}
+		_, pickErr = run(root, nil, "commit", "-m", "sirb: "+branch)
 	}
-	if !squash {
+	if pickErr == nil {
 		return nil
 	}
-	if _, err := run(root, nil, "diff", "--cached", "--quiet"); err == nil {
-		return nil // agent commits net to nothing
+
+	files, filesErr := out(root, "diff", "--name-only", "--diff-filter=U")
+	if rbErr := rollback(root, start); rbErr != nil {
+		return fmt.Errorf("repository %s needs attention, merge failed (%v) and rollback failed: %w", root, pickErr, rbErr)
 	}
-	_, err = run(root, nil, "commit", "-m", "sirb: "+branch)
-	return err
+	if filesErr == nil && files != "" {
+		return &ConflictError{Files: strings.Split(files, "\n")}
+	}
+	return pickErr
+}
+
+// rollback returns root to start with a clean index and verifies it.
+func rollback(root, start string) error {
+	run(root, nil, "cherry-pick", "--abort") // errors when nothing is in progress
+	if !restored(root, start) {
+		if _, err := run(root, nil, "reset", "--merge", start); err != nil {
+			return err
+		}
+		run(root, nil, "cherry-pick", "--quit")
+	}
+	if !restored(root, start) {
+		return errors.New("HEAD, index or cherry-pick state differs from before the merge")
+	}
+	return nil
+}
+
+func restored(root, start string) bool {
+	if h, err := out(root, "rev-parse", "HEAD"); err != nil || h != start {
+		return false
+	}
+	if _, err := run(root, nil, "diff", "--cached", "--quiet"); err != nil {
+		return false
+	}
+	if u, err := out(root, "diff", "--name-only", "--diff-filter=U"); err != nil || u != "" {
+		return false
+	}
+	if _, err := run(root, nil, "rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD"); err == nil {
+		return false
+	}
+	sp, err := out(root, "rev-parse", "--git-path", "sequencer")
+	if err != nil {
+		return false
+	}
+	if !filepath.IsAbs(sp) {
+		sp = filepath.Join(root, sp)
+	}
+	_, err = os.Stat(sp)
+	return os.IsNotExist(err)
 }

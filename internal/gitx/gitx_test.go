@@ -224,7 +224,6 @@ func TestMergeOnlyAgentCommits(t *testing.T) {
 	for _, squash := range []bool{false, true} {
 		t.Run("squash="+strconv.FormatBool(squash), func(t *testing.T) {
 			dir, base := agentSetup(t)
-			// Park U: it is untracked, cherry-pick does not touch it.
 			start := head(t, dir)
 			if err := Merge(dir, base, "sirb/x", squash); err != nil {
 				t.Fatal(err)
@@ -240,6 +239,11 @@ func TestMergeOnlyAgentCommits(t *testing.T) {
 			files := strings.Fields(git(t, dir, "diff", "--name-only", start, "HEAD"))
 			if !reflect.DeepEqual(files, []string{"a1.txt", "a2.txt"}) {
 				t.Fatalf("combined diff files %v", files)
+			}
+			for f, want := range map[string]string{"a1.txt": "a1\n", "a2.txt": "a2\n"} {
+				if got := git(t, dir, "show", "HEAD:"+f); got != want {
+					t.Fatalf("%s = %q, want %q", f, got, want)
+				}
 			}
 			if squash {
 				if s := strings.TrimSpace(git(t, dir, "log", "-1", "--format=%s")); s != "sirb: sirb/x" {
@@ -281,9 +285,9 @@ func TestMergeConflictAbortsCleanly(t *testing.T) {
 				t.Fatal(err)
 			}
 			write(t, wt, "b.txt", "fine\n")
-			CommitAll(wt, "A1")
+			mustCommit(t, wt, "A1")
 			write(t, wt, "a.txt", "one\nagent\nthree\n")
-			CommitAll(wt, "A2")
+			mustCommit(t, wt, "A2")
 
 			write(t, dir, "a.txt", "one\nuser\nthree\n")
 			git(t, dir, "commit", "-am", "user edit")
@@ -324,7 +328,7 @@ func TestMergeDirtyTreeSurfacesGitError(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, wt, "a.txt", "one\nagent\nthree\n")
-	CommitAll(wt, "A1")
+	mustCommit(t, wt, "A1")
 	write(t, dir, "a.txt", "one\nuser dirty\nthree\n")
 	err := Merge(dir, base, "sirb/x", false)
 	if err == nil {
@@ -348,7 +352,7 @@ func TestDiffStat(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, wt, "a.txt", "one\nTWO\nthree\nfour\nfive\n") // -1 (two) +3
-	CommitAll(wt, "edit")
+	mustCommit(t, wt, "edit")
 	a, r, err := DiffStat(dir, base, "sirb/x")
 	if err != nil || a != 3 || r != 1 {
 		t.Fatalf("got %d %d %v", a, r, err)
@@ -356,5 +360,136 @@ func TestDiffStat(t *testing.T) {
 	d, err := Diff(dir, base, "sirb/x")
 	if err != nil || !strings.Contains(d, "+TWO") {
 		t.Fatalf("diff %q %v", d, err)
+	}
+}
+
+func mustCommit(t *testing.T, wt, msg string) {
+	t.Helper()
+	if ok, err := CommitAll(wt, msg); err != nil || !ok {
+		t.Fatalf("CommitAll: %v %v", ok, err)
+	}
+}
+
+func state(t *testing.T, dir string) []string {
+	t.Helper()
+	return []string{
+		git(t, dir, "rev-parse", "HEAD"),
+		git(t, dir, "status", "--porcelain"),
+		git(t, dir, "diff", "--cached"),
+		git(t, dir, "diff"),
+	}
+}
+
+func assertNoPickInProgress(t *testing.T, dir string) {
+	t.Helper()
+	if exec.Command("git", "-C", dir, "rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD").Run() == nil {
+		t.Fatal("CHERRY_PICK_HEAD present")
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git", "sequencer")); err == nil {
+		t.Fatal("sequencer present")
+	}
+}
+
+func agentWorktree(t *testing.T, dir, base string) string {
+	t.Helper()
+	wt := filepath.Join(t.TempDir(), "wt")
+	if err := AddWorktree(dir, wt, "sirb/x", base); err != nil {
+		t.Fatal(err)
+	}
+	return wt
+}
+
+func TestMergeRefusesStagedChanges(t *testing.T) {
+	for _, squash := range []bool{false, true} {
+		t.Run("squash="+strconv.FormatBool(squash), func(t *testing.T) {
+			dir := newRepo(t)
+			base := head(t, dir)
+			wt := agentWorktree(t, dir, base)
+			write(t, wt, "b.txt", "b\n")
+			mustCommit(t, wt, "A1")
+			write(t, dir, "s.txt", "staged\n")
+			git(t, dir, "add", "s.txt")
+			before := state(t, dir)
+			err := Merge(dir, base, "sirb/x", squash)
+			if err == nil || !strings.Contains(err.Error(), "you have staged changes in "+dir+"; commit or unstage them, then merge again") {
+				t.Fatalf("got %v", err)
+			}
+			if !reflect.DeepEqual(before, state(t, dir)) {
+				t.Fatal("state changed")
+			}
+			assertNoPickInProgress(t, dir)
+		})
+	}
+}
+
+func TestMergeBlockedLaterCommitRollsBack(t *testing.T) {
+	for _, squash := range []bool{false, true} {
+		t.Run("squash="+strconv.FormatBool(squash), func(t *testing.T) {
+			dir := newRepo(t)
+			write(t, dir, "c.txt", "c\n")
+			git(t, dir, "add", "c.txt")
+			git(t, dir, "commit", "-m", "c")
+			base := head(t, dir)
+			wt := agentWorktree(t, dir, base)
+			write(t, wt, "b.txt", "b\n")
+			mustCommit(t, wt, "A1")
+			write(t, wt, "c.txt", "agent c\n")
+			mustCommit(t, wt, "A2")
+			write(t, dir, "c.txt", "user dirty\n")
+			before := state(t, dir)
+			err := Merge(dir, base, "sirb/x", squash)
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			var ce *ConflictError
+			if errors.As(err, &ce) {
+				t.Fatalf("not a conflict: %v", err)
+			}
+			if !reflect.DeepEqual(before, state(t, dir)) {
+				t.Fatalf("state changed: %v", err)
+			}
+			assertNoPickInProgress(t, dir)
+			if got, _ := os.ReadFile(filepath.Join(dir, "c.txt")); string(got) != "user dirty\n" {
+				t.Fatalf("c.txt %q", got)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "b.txt")); err == nil {
+				t.Fatal("b.txt leaked")
+			}
+		})
+	}
+}
+
+func TestMergeConflictKeepsUnstagedAndUntracked(t *testing.T) {
+	for _, squash := range []bool{false, true} {
+		t.Run("squash="+strconv.FormatBool(squash), func(t *testing.T) {
+			dir := newRepo(t)
+			write(t, dir, "other.txt", "o\n")
+			git(t, dir, "add", "other.txt")
+			git(t, dir, "commit", "-m", "other")
+			base := head(t, dir)
+			wt := agentWorktree(t, dir, base)
+			write(t, wt, "a.txt", "one\nagent\nthree\n")
+			mustCommit(t, wt, "A1")
+			write(t, dir, "a.txt", "one\nuser\nthree\n")
+			git(t, dir, "commit", "-am", "user edit")
+			write(t, dir, "other.txt", "o edited\n")
+			write(t, dir, "untracked.txt", "u\n")
+			before := state(t, dir)
+			err := Merge(dir, base, "sirb/x", squash)
+			var ce *ConflictError
+			if !errors.As(err, &ce) || !reflect.DeepEqual(ce.Files, []string{"a.txt"}) {
+				t.Fatalf("got %v", err)
+			}
+			if !reflect.DeepEqual(before, state(t, dir)) {
+				t.Fatal("state changed")
+			}
+			assertNoPickInProgress(t, dir)
+			if got, _ := os.ReadFile(filepath.Join(dir, "other.txt")); string(got) != "o edited\n" {
+				t.Fatalf("other.txt %q", got)
+			}
+			if got, _ := os.ReadFile(filepath.Join(dir, "untracked.txt")); string(got) != "u\n" {
+				t.Fatalf("untracked.txt %q", got)
+			}
+		})
 	}
 }
