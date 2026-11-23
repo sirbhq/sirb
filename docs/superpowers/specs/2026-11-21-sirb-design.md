@@ -1,6 +1,6 @@
 # sirb: design
 
-Status: draft for review · 2026-11-21 · Glossary: [`CONTEXT.md`](../../../CONTEXT.md) · Decisions: [`docs/adr/`](../../adr/)
+Status: approved 2026-11-23 · written 2026-11-21 · Glossary: [`CONTEXT.md`](../../../CONTEXT.md) · Decisions: [`docs/adr/`](../../adr/)
 
 Terms in **bold** are defined in `CONTEXT.md`; this document uses them exactly.
 
@@ -237,4 +237,5 @@ tmux base with own dashboard; herdr-like UI with Workspaces sidebar + overview; 
 - Wire protocol between CLI and Machine Helper (over SSH).
 - Exact Agent CLI adapter mechanics per CLI.
 - Default instance sizes / regions per cloud.
-- Internal testing waves (suggested): **1** local + SSH, Claude Code + Codex, dashboard, Placement · **2** cloud adapters + lifecycle · **3** remaining Agent CLIs, Sub-agent counts, cost display, polish. Public launch only after all waves.
+- Internal testing waves (agreed 2026-11-23): **1** Local Machine only: CLI, dashboard, Workspaces, Agents, Worktrees and Result Branches, Agent States, Provider Logins, all four Agent CLIs (plan: `docs/superpowers/plans/2026-11-23-sirb-wave-1-local-fleet.md`) · **2** Owned Machines over SSH, Machine Helper, Placement, Checkpoints and `lost`, Agent Profile sync, Extra Files, dev containers · **3** Cloud Machines and lifecycle, spend. Public launch only after all waves.
+- Wave 1 runs the background work as a hidden `sirb watch` window inside sirb's own tmux server instead of a launchd/systemd server; the full local background server (§7.1) arrives in wave 2, when SSH connections and timers need an owner.
