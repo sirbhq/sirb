@@ -491,6 +491,10 @@ func Resume(c *tmux.Client, agentID string) error {
 	if err != nil {
 		return err
 	}
+	// Checked before releasing: a running Agent must stay where it is shown.
+	if rec.State != agent.Stopped {
+		return fmt.Errorf("%s is %s, not stopped", agentID, rec.State)
+	}
 	ph, err := release(c, rec.PaneID)
 	if err != nil {
 		return err

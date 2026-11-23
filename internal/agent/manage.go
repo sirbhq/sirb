@@ -85,7 +85,8 @@ func Stop(c *tmux.Client, id string) error {
 }
 
 // Resume reopens a stopped Agent's window in its same Worktree; the CLI
-// continues its last session (SIRB_RESUME=1).
+// continues its last session (SIRB_RESUME=1). The old pane, if it is still
+// there and dead, is closed.
 func Resume(c *tmux.Client, id string) error {
 	rec, err := Load(id)
 	if err != nil {
@@ -101,12 +102,23 @@ func Resume(c *tmux.Client, id string) error {
 	if err != nil {
 		return err
 	}
-	_, err = openWindow(c, rec, sirb, map[string]string{"SIRB_RESUME": "1"}, func(r *Record) {
+	if _, err = openWindow(c, rec, sirb, map[string]string{"SIRB_RESUME": "1"}, func(r *Record) {
 		r.State = Working
 		r.Seen = false
 		r.UpdatedAt = time.Now()
-	})
-	return err
+	}); err != nil {
+		return err
+	}
+	// The CLI may have exited by itself, leaving a dead pane (remain-on-exit)
+	// and its window behind. Drop it, but never a live pane.
+	if rec.PaneID != "" {
+		if panes, err := c.Panes(); err == nil {
+			if p, ok := panes[rec.PaneID]; ok && p.Dead && p.Agent == id {
+				return c.Kill(rec.PaneID)
+			}
+		}
+	}
+	return nil
 }
 
 // Remove stops the Agent, deletes its Worktree and record. The branch (the

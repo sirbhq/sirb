@@ -77,6 +77,9 @@ func newEnv(t *testing.T) *env {
 	run(t, root, "git", "commit", "-q", "--allow-empty", "-m", "init")
 
 	tm := &tmux.Client{Socket: fmt.Sprintf("sirb-test-%d", rand.Int63()), ConfPath: filepath.Join(tmp, "tmux.conf")}
+	// Every sirb started on this server (watcher, panes, `sirb resume`)
+	// must talk to it, never to the default `sirb` socket.
+	t.Setenv("SIRB_TMUX_SOCKET", tm.Socket)
 	t.Cleanup(func() { tm.Run("kill-server") })
 	if err := tm.Ensure(); err != nil {
 		t.Fatal(err)
@@ -380,13 +383,13 @@ func TestResumeAfterNaturalExitTakesTheSlot(t *testing.T) {
 	// `sirb resume`, as the user runs it, on this test's tmux server.
 	cmd := exec.Command(sirbBin, "resume", "a")
 	cmd.Dir = e.root
-	cmd.Env = append(os.Environ(), "SIRB_TMUX_SOCKET="+e.tm.Socket)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		t.Fatalf("sirb resume: %v\n%s", err, out)
 	}
 	got, _ := agent.Load(a.ID())
 	if got.PaneID == a.PaneID || got.State != agent.Working {
-		t.Fatalf("record = %+v", got)
+		t.Fatalf("record = %+v\nsirb resume: %s", got, out)
 	}
 	waitScreen(t, e.tm, got.PaneID, "resumed")
 	if s := e.session(t, got.PaneID); s != "dash" {
@@ -486,4 +489,31 @@ func TestHealRespawnsDeadPlaceholder(t *testing.T) {
 		t.Fatal("placeholder still dead")
 	}
 	waitScreen(t, e.tm, ph, BlankText)
+}
+
+func TestResumeRefusesRunningAgent(t *testing.T) {
+	e := newEnv(t)
+	a := e.start(t, "a")
+	if err := Show(e.tm, a.ID()); err != nil {
+		t.Fatal(err)
+	}
+	err := Resume(e.tm, a.ID())
+	if err == nil || err.Error() != a.ID()+" is working, not stopped" {
+		t.Fatalf("err = %v", err)
+	}
+	if s := e.session(t, a.PaneID); s != "dash" {
+		t.Fatalf("running Agent's pane went to %s", s)
+	}
+	if e.state(t).Slots[slotOf(e, a.PaneID)] != a.PaneID {
+		t.Fatal("slot changed")
+	}
+}
+
+func slotOf(e *env, pane string) string {
+	for ph, shown := range loadState().Slots {
+		if shown == pane {
+			return ph
+		}
+	}
+	return ""
 }

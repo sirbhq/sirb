@@ -141,3 +141,36 @@ func TestMarkSeen(t *testing.T) {
 		t.Fatalf("working -> %+v", r)
 	}
 }
+
+func TestResumeDropsDeadOldPane(t *testing.T) {
+	gitIdentity(t)
+	e := newEnv(t)
+	r := e.start(t, "x")
+	// The CLI exits by itself: remain-on-exit keeps a dead pane, still tagged.
+	if _, err := e.tm.Run("respawn-pane", "-k", "-t", r.PaneID, "true"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if p, _ := e.tm.Panes(); p[r.PaneID].Dead {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("pane never died")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err := Update(r.ID(), func(rec *Record) { rec.State = Stopped }); err != nil {
+		t.Fatal(err)
+	}
+	if err := Resume(e.tm, r.ID()); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := e.tm.Panes()
+	if _, ok := p[r.PaneID]; ok {
+		t.Fatal("old dead pane still there after resume")
+	}
+	if got := reload(t, r); !func() bool { q, ok := p[got.PaneID]; return ok && !q.Dead }() {
+		t.Fatal("new pane not alive")
+	}
+}
