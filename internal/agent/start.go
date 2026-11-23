@@ -342,7 +342,7 @@ func Exec(id string) error {
 		}
 	}
 
-	argv := append(ad.Command(rec.Task, os.Getenv("SIRB_RESUME") == "1"), pargs...)
+	argv := ad.Command(rec.Task, os.Getenv("SIRB_RESUME") == "1", pargs)
 	bin, err := exec.LookPath(argv[0])
 	if err != nil {
 		return fmt.Errorf("%s is not installed or not on PATH", argv[0])

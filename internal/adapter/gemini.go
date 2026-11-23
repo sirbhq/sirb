@@ -28,6 +28,12 @@
 //     dropped, so SIRB_AGENT reaches the hook
 //     (packages/core/src/services/environmentSanitization.ts).
 //     Hooks must print nothing or JSON on stdout.
+//   - Task: `--prompt-interactive=<task>` ("Execute the provided prompt and
+//     continue in interactive mode"), which is what the positional query
+//     turns into (packages/cli/src/config/config.ts). Not the positional
+//     after `--`: that yargs setup has no `populate--`, so it is unclear
+//     whether `--` args reach the query. One `--flag=value` word keeps a
+//     task like "-p hi" a value.
 //   - Resume: `--resume latest` ("Use "latest" for most recent",
 //     docs/cli/cli-reference.md).
 //   - Login env: GEMINI_API_KEY (docs/get-started/authentication.mdx); set
@@ -86,11 +92,14 @@ func (gemini) Prepare(dir string, allow []string, hook string) (map[string]strin
 	return env, []string{"--policy", pp}, nil
 }
 
-func (gemini) Command(task string, resume bool) []string {
+func (gemini) Command(task string, resume bool, args []string) []string {
 	if resume {
-		return []string{"gemini", "--resume", "latest"}
+		return append([]string{"gemini", "--resume", "latest"}, args...)
 	}
-	return withTask([]string{"gemini"}, task)
+	if task == "" {
+		return command("gemini", args)
+	}
+	return command("gemini", args, "--prompt-interactive="+task)
 }
 
 var geminiBlocked = []*regexp.Regexp{

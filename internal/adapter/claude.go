@@ -21,6 +21,9 @@
 //     of `Task` would never fire; SubagentStart is used for subagent-start.
 //   - Resume: `-c, --continue  Continue the most recent conversation in the
 //     current directory` (`claude --help`).
+//   - Task: the `[prompt]` positional, after `--` so a task like "-p hi" is
+//     not an option (checked 2026-11-24: `claude -p ... -- "-p hi"` sends
+//     "-p hi" as the prompt; without `--` it is parsed as flags).
 //   - Login env: CLAUDE_CODE_OAUTH_TOKEN (set later by exec-agent, never here).
 //   - Blocked strings (strings of claude 2.1.318): "Do you want to proceed?",
 //     "Do you want to make this edit to", "Do you want to create",
@@ -72,11 +75,11 @@ func (claude) Prepare(dir string, allow []string, hook string) (map[string]strin
 	return nil, []string{"--settings", path}, nil
 }
 
-func (claude) Command(task string, resume bool) []string {
+func (claude) Command(task string, resume bool, args []string) []string {
 	if resume {
-		return []string{"claude", "--continue"}
+		return append([]string{"claude", "--continue"}, args...)
 	}
-	return withTask([]string{"claude"}, task)
+	return afterDashes("claude", args, task)
 }
 
 var claudeBlocked = []*regexp.Regexp{

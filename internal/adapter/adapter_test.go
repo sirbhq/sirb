@@ -288,3 +288,43 @@ func TestCountsSubAgents(t *testing.T) {
 		}
 	}
 }
+
+// A task that looks like a flag must reach the CLI as the prompt, never as
+// an option: Prepare's args come first, then the task behind "--" (or in the
+// CLI's own prompt flag).
+func TestCommandTaskNeverAFlag(t *testing.T) {
+	args := []string{"--opt", "v"}
+	for _, task := range []string{"-p hi", "--help me"} {
+		want := map[string][]string{
+			"claude":   {"claude", "--opt", "v", "--", task},
+			"codex":    {"codex", "--opt", "v", "--", task},
+			"gemini":   {"gemini", "--opt", "v", "--prompt-interactive=" + task},
+			"opencode": {"opencode", "--opt", "v", "--prompt=" + task},
+		}
+		for name, w := range want {
+			a, _ := Get(name)
+			if got := a.Command(task, false, args); !reflect.DeepEqual(got, w) {
+				t.Errorf("%s.Command(%q) = %q, want %q", name, task, got, w)
+			}
+		}
+	}
+}
+
+func TestCommandResumeAndNoTask(t *testing.T) {
+	args := []string{"--opt", "v"}
+	cases := map[string][2][]string{ // resume, no task
+		"claude":   {{"claude", "--continue", "--opt", "v"}, {"claude", "--opt", "v"}},
+		"codex":    {{"codex", "resume", "--last", "--opt", "v"}, {"codex", "--opt", "v"}},
+		"gemini":   {{"gemini", "--resume", "latest", "--opt", "v"}, {"gemini", "--opt", "v"}},
+		"opencode": {{"opencode", "--continue", "--opt", "v"}, {"opencode", "--opt", "v"}},
+	}
+	for name, w := range cases {
+		a, _ := Get(name)
+		if got := a.Command("task", true, args); !reflect.DeepEqual(got, w[0]) {
+			t.Errorf("%s resume = %q, want %q", name, got, w[0])
+		}
+		if got := a.Command("", false, args); !reflect.DeepEqual(got, w[1]) {
+			t.Errorf("%s no task = %q, want %q", name, got, w[1])
+		}
+	}
+}

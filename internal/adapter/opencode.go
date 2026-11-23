@@ -24,7 +24,7 @@
 //     binary. https://opencode.ai/docs/plugins/
 //   - Resume: `-c, --continue  continue the last session` (`opencode --help`).
 //     The TUI's first positional is a project path, so the task goes in
-//     `--prompt`.
+//     `--prompt=<task>`: one word, so a task like "-p hi" is its value.
 //   - Login env: provider keys such as ANTHROPIC_API_KEY / OPENAI_API_KEY; set
 //     later by exec-agent, never here.
 //   - Blocked strings (strings of opencode 1.4.7): "△ Permission required",
@@ -120,14 +120,14 @@ func (opencode) Prepare(dir string, allow []string, hook string) (map[string]str
 	return map[string]string{"OPENCODE_CONFIG_CONTENT": b.String()}, nil, nil
 }
 
-func (opencode) Command(task string, resume bool) []string {
+func (opencode) Command(task string, resume bool, args []string) []string {
 	if resume {
-		return []string{"opencode", "--continue"}
+		return append([]string{"opencode", "--continue"}, args...)
 	}
 	if task == "" {
-		return []string{"opencode"}
+		return command("opencode", args)
 	}
-	return []string{"opencode", "--prompt", task}
+	return command("opencode", args, "--prompt="+task)
 }
 
 var opencodeBlocked = []*regexp.Regexp{

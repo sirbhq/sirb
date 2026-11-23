@@ -21,10 +21,13 @@ type Adapter interface {
 	// absolute path to the running sirb binary. It never adds a Provider
 	// Login: exec-agent does that.
 	Prepare(dir string, allow []string, hook string) (env map[string]string, args []string, err error)
-	Command(task string, resume bool) []string // argv without Prepare's args
-	Blocked(screen string) bool                // fallback terminal watching
-	HasHooks() bool                            // true if Prepare wires hook for blocked/done/working
-	CanPreApprove() bool                       // true if Prepare turns Permission Rules into the CLI's own allow list
+	// Command is the full argv: the binary, args (Prepare's), then the
+	// resume flags or the task. The task never parses as a flag: it goes
+	// after "--" or into the CLI's prompt flag as one "--flag=<task>" word.
+	Command(task string, resume bool, args []string) []string
+	Blocked(screen string) bool // fallback terminal watching
+	HasHooks() bool             // true if Prepare wires hook for blocked/done/working
+	CanPreApprove() bool        // true if Prepare turns Permission Rules into the CLI's own allow list
 	// CountsSubAgents is true if the CLI's hooks report sub-agent start/stop
 	// (subagent-start / subagent-stop), so Record.SubAgents means something.
 	CountsSubAgents() bool
@@ -97,12 +100,18 @@ func checkRules(allow []string) error {
 	return nil
 }
 
-// withTask returns argv with task appended when it is not empty.
-func withTask(argv []string, task string) []string {
+// command builds bin, then args, then rest.
+func command(bin string, args []string, rest ...string) []string {
+	return append(append([]string{bin}, args...), rest...)
+}
+
+// afterDashes returns argv for a CLI whose prompt is its first positional:
+// args, then "--" and the task, so a task like "-p hi" stays a prompt.
+func afterDashes(bin string, args []string, task string) []string {
 	if task == "" {
-		return argv
+		return command(bin, args)
 	}
-	return append(argv, task)
+	return command(bin, args, "--", task)
 }
 
 // hookGroup is one matcher group in the settings-file hook shape shared by

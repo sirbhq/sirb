@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -167,6 +168,19 @@ func TestWindowEnvKeepsTmuxSocket(t *testing.T) {
 	r := e.start(t, "fix the login")
 	if out := e.waitCapture(t, r, "SOCKET:"); !strings.Contains(out, "SOCKET: sirb-test-window-env") {
 		t.Fatalf("SIRB_TMUX_SOCKET not in the window's env:\n%s", out)
+	}
+}
+
+// A task that looks like a flag reaches the CLI as its prompt, after "--".
+func TestTaskStartingWithDashIsNotAFlag(t *testing.T) {
+	e := newEnv(t)
+	r, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "--help me", Name: "help", Tmux: e.tm, SirbPath: sirbBin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := e.waitCapture(t, r, "TOKENLEN")
+	if !regexp.MustCompile(`ARGV: \S*claude --settings \S+ -- --help me`).MatchString(strings.ReplaceAll(out, "\n", "")) {
+		t.Fatalf("argv:\n%s", out)
 	}
 }
 

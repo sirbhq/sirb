@@ -20,6 +20,8 @@
 //     https://learn.chatgpt.com/docs/config-file/config-reference). Wired as
 //     `-c notify=["<sirb>","hook","done"]` for `done`; `blocked` and `working`
 //     come from terminal watching, so HasHooks is false.
+//   - Task: the `[PROMPT]` positional (codex-rs/tui/src/cli.rs, a plain clap
+//     arg, so clap's `--` ends options), after `--`.
 //   - Resume: `codex resume --last` ("use --last to continue the most recent",
 //     codex-rs/cli/src/main.rs).
 //   - Login env: OPENAI_API_KEY or CODEX_API_KEY (codex-rs/login/src/auth/
@@ -60,11 +62,11 @@ func (codex) Prepare(dir string, allow []string, hook string) (map[string]string
 	return nil, []string{"-c", "notify=[" + strings.Join(items, ",") + "]"}, nil
 }
 
-func (codex) Command(task string, resume bool) []string {
+func (codex) Command(task string, resume bool, args []string) []string {
 	if resume {
-		return []string{"codex", "resume", "--last"}
+		return append([]string{"codex", "resume", "--last"}, args...)
 	}
-	return withTask([]string{"codex"}, task)
+	return afterDashes("codex", args, task)
 }
 
 var codexBlocked = []*regexp.Regexp{
