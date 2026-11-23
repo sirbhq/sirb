@@ -260,3 +260,16 @@ func TestRejectsBadRules(t *testing.T) {
 		}
 	}
 }
+
+func TestCanPreApprove(t *testing.T) {
+	want := map[string]bool{"claude": true, "gemini": true, "opencode": true, "codex": false}
+	for name, w := range want {
+		a, err := Get(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.CanPreApprove() != w {
+			t.Errorf("%s CanPreApprove = %v, want %v", name, a.CanPreApprove(), w)
+		}
+	}
+}

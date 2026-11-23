@@ -1,0 +1,247 @@
+package agent
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/sirbhq/sirb/internal/adapter"
+	"github.com/sirbhq/sirb/internal/config"
+	"github.com/sirbhq/sirb/internal/gitx"
+	"github.com/sirbhq/sirb/internal/logins"
+	"github.com/sirbhq/sirb/internal/tmux"
+	"github.com/sirbhq/sirb/internal/workspace"
+)
+
+// localFull reports whether the laptop is Full and why. Task 9 replaces it
+// with usage.LocalFull; until then the laptop is never Full.
+var localFull = func() (bool, string) { return false, "" }
+
+// StartOpts describes one new Agent.
+type StartOpts struct {
+	Dir   string // any directory inside the Workspace
+	CLI   string // "claude", "codex", "gemini", "opencode"
+	Task  string
+	Name  string // optional; defaults to a slug of Task
+	Force bool   // start even when the laptop is Full
+	Tmux  *tmux.Client
+	// SirbPath is the sirb binary exec-agent and hooks run. Defaults to the
+	// running executable.
+	SirbPath string
+	// Note receives warnings and notes meant for the user. May be nil.
+	Note func(string)
+}
+
+var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+// SirbBinary returns the absolute path of the running sirb, symlinks resolved.
+func SirbBinary() (string, error) {
+	p, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(p)
+}
+
+// Start creates the Agent's Worktree and record and opens its tmux window.
+func Start(o StartOpts) (Record, error) {
+	note := o.Note
+	if note == nil {
+		note = func(string) {}
+	}
+	ws, err := workspace.Detect(o.Dir)
+	if err != nil {
+		return Record{}, err
+	}
+	cfg, err := config.LoadWorkspace(ws.Root)
+	if err != nil {
+		return Record{}, err
+	}
+	ad, err := adapter.Get(o.CLI)
+	if err != nil {
+		return Record{}, err
+	}
+	if _, err := exec.LookPath(ad.Binary()); err != nil {
+		return Record{}, fmt.Errorf("%s is not installed or not on PATH", ad.Binary())
+	}
+	if full, why := localFull(); full && !o.Force {
+		return Record{}, fmt.Errorf("the laptop is Full (%s); use --force to start anyway", why)
+	}
+	sirb := o.SirbPath
+	if sirb == "" {
+		if sirb, err = SirbBinary(); err != nil {
+			return Record{}, err
+		}
+	}
+
+	taken := func(n string) bool {
+		if _, err := os.Stat(config.RecordPath(ws.Name, n)); err == nil {
+			return true
+		}
+		if err := exec.Command("git", "-C", ws.Root, "rev-parse", "--verify", "-q", "refs/heads/sirb/"+n).Run(); err == nil {
+			return true
+		}
+		_, err := os.Stat(config.WorktreeDir(ws.Name, n))
+		return err == nil
+	}
+	name := o.Name
+	if name == "" {
+		name = workspace.UniqueName(workspace.Slug(o.Task, 3), taken)
+	} else {
+		if !nameRe.MatchString(name) {
+			return Record{}, fmt.Errorf("bad name %q: use lowercase letters, digits and hyphens", name)
+		}
+		if taken(name) {
+			return Record{}, fmt.Errorf("name %q is already taken in this Workspace", name)
+		}
+	}
+
+	base, err := gitx.Base(ws.Root)
+	if err != nil {
+		return Record{}, err
+	}
+	rec := Record{
+		Workspace: ws.Name, Name: name, CLI: o.CLI, Task: o.Task, Machine: "laptop",
+		Root: ws.Root, Worktree: config.WorktreeDir(ws.Name, name), Branch: "sirb/" + name,
+		Base: base, State: Working, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}
+	if err := gitx.AddWorktree(ws.Root, rec.Worktree, rec.Branch, base); err != nil {
+		return Record{}, err
+	}
+	for _, f := range cfg.Sync.ExtraFiles {
+		if err := copyExtra(ws.Root, rec.Worktree, f); err != nil {
+			note("warning: not copying " + f + ": " + err.Error())
+		}
+	}
+	if len(cfg.Permissions.Allow) > 0 && !ad.CanPreApprove() {
+		note("note: " + ad.Name() + " can't pre-approve commands; it will ask for each one")
+	}
+	if err := Save(rec); err != nil {
+		return Record{}, err
+	}
+
+	tenv := map[string]string{"SIRB_AGENT": rec.ID(), "SIRB_BIN": sirb}
+	for _, k := range []string{"SIRB_HOME", "SIRB_KEYCHAIN_SERVICE", "PATH"} {
+		if v := os.Getenv(k); v != "" {
+			tenv[k] = v
+		}
+	}
+	pane, err := o.Tmux.NewWindow("agents", rec.ID(), rec.Worktree, []string{sirb, "exec-agent", rec.ID()}, tenv)
+	if err != nil {
+		Delete(rec.ID())
+		gitx.RemoveWorktree(ws.Root, rec.Worktree)
+		return Record{}, err
+	}
+	rec.PaneID = pane
+	if err := Update(rec.ID(), func(r *Record) { r.PaneID = pane }); err != nil {
+		return Record{}, err
+	}
+	return rec, nil
+}
+
+// copyExtra copies one extra_files path from root into the Worktree.
+func copyExtra(root, worktree, rel string) error {
+	clean := filepath.Clean(rel)
+	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return errors.New("path must be inside the Workspace")
+	}
+	src, err := os.Open(filepath.Join(root, clean))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.New("file does not exist")
+		}
+		return err
+	}
+	defer src.Close()
+	info, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("not a regular file")
+	}
+	dst := filepath.Join(worktree, clean)
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, src); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+// Exec prepares and replaces this process with the Agent's CLI. It runs
+// inside the Agent's tmux pane. SIRB_RESUME=1 resumes the CLI's last session.
+// On a failed setup it prints the fix and exits with the setup's exit code.
+func Exec(id string) error {
+	rec, err := Load(id)
+	if err != nil {
+		return err
+	}
+	ad, err := adapter.Get(rec.CLI)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.LoadWorkspace(rec.Root)
+	if err != nil {
+		return err
+	}
+	sirb := os.Getenv("SIRB_BIN")
+	if sirb == "" {
+		if sirb, err = SirbBinary(); err != nil {
+			return err
+		}
+	}
+	penv, pargs, err := ad.Prepare(config.AgentDir(rec.Workspace, rec.Name), cfg.Permissions.Allow, sirb)
+	if err != nil {
+		return err
+	}
+	env := os.Environ()
+	for k, v := range penv {
+		env = append(env, k+"="+v)
+	}
+	// No saved login: run with the user's own environment; the CLI may
+	// already be logged in on this laptop.
+	if name, secret, ok, err := logins.Get(rec.CLI); err != nil {
+		return err
+	} else if ok && name != "" {
+		env = append(env, name+"="+secret)
+	}
+
+	if cfg.Setup != "" {
+		c := exec.Command("sh", "-c", cfg.Setup)
+		c.Dir = rec.Worktree
+		c.Stdout, c.Stderr, c.Stdin = os.Stdout, os.Stderr, os.Stdin
+		if err := c.Run(); err != nil {
+			code := 1
+			var ee *exec.ExitError
+			if errors.As(err, &ee) {
+				code = ee.ExitCode()
+			}
+			fmt.Printf("setup failed (exit %d); fix .sirb.toml and run: sirb resume %s\n", code, rec.ID())
+			os.Exit(code)
+		}
+	}
+
+	argv := append(ad.Command(rec.Task, os.Getenv("SIRB_RESUME") == "1"), pargs...)
+	bin, err := exec.LookPath(argv[0])
+	if err != nil {
+		return fmt.Errorf("%s is not installed or not on PATH", argv[0])
+	}
+	if err := os.Chdir(rec.Worktree); err != nil {
+		return err
+	}
+	return syscall.Exec(bin, argv, env)
+}

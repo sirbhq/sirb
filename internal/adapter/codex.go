@@ -38,9 +38,10 @@ import (
 
 type codex struct{}
 
-func (codex) Name() string   { return "codex" }
-func (codex) Binary() string { return "codex" }
-func (codex) HasHooks() bool { return false }
+func (codex) Name() string        { return "codex" }
+func (codex) Binary() string      { return "codex" }
+func (codex) HasHooks() bool      { return false }
+func (codex) CanPreApprove() bool { return false }
 
 func (codex) Prepare(dir string, allow []string, hook string) (map[string]string, []string, error) {
 	if err := checkRules(allow); err != nil {

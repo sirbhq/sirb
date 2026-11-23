@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"testing"
 )
 
@@ -33,5 +34,15 @@ func TestVersionHumanAfterJSON(t *testing.T) {
 	run(t, "version", "--json")
 	if got := run(t, "version"); got != "sirb dev\n" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestNewRejectsRemote(t *testing.T) {
+	cmd := Root()
+	cmd.SetArgs([]string{"new", "claude", "task", "--on", "hetzner"})
+	cmd.SetErr(io.Discard)
+	err := cmd.Execute()
+	if err == nil || err.Error() != "only the laptop is available in this version" {
+		t.Fatalf("err = %v", err)
 	}
 }

@@ -24,6 +24,7 @@ type Adapter interface {
 	Command(task string, resume bool) []string // argv without Prepare's args
 	Blocked(screen string) bool                // fallback terminal watching
 	HasHooks() bool                            // true if Prepare wires hook for blocked/done/working
+	CanPreApprove() bool                       // true if Prepare turns Permission Rules into the CLI's own allow list
 }
 
 var all = []Adapter{claude{}, codex{}, gemini{}, opencode{}}
