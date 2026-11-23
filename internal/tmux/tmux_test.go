@@ -135,3 +135,22 @@ func TestSwap(t *testing.T) {
 		t.Fatalf("after swap a=%s b=%s", sess(a), sess(b))
 	}
 }
+
+func TestCaptureReturnsAtMostLastLines(t *testing.T) {
+	c := newTestClient(t)
+	pane, err := c.NewWindow("agents", "cap", t.TempDir(), []string{"sh", "-c", "seq 1 100; sleep 30"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "output", func() bool {
+		s, _ := c.Capture(pane, 200)
+		return strings.Contains(s, "100\n")
+	})
+	got, err := c.Capture(pane, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "96\n97\n98\n99\n100\n"; got != want {
+		t.Fatalf("Capture(5) = %q, want %q", got, want)
+	}
+}

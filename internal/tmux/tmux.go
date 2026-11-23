@@ -135,9 +135,25 @@ func (c *Client) PanePID(paneID string) (int, error) {
 	return strconv.Atoi(strings.TrimSpace(out))
 }
 
-// Capture returns the last lines lines of the pane's scrollback and screen.
+// Capture returns at most the last lines lines of the pane's history and
+// screen, with trailing blank lines dropped first so an empty bottom of the
+// screen doesn't use up the budget.
 func (c *Client) Capture(paneID string, lines int) (string, error) {
-	return c.Run("capture-pane", "-p", "-t", paneID, "-S", "-"+strconv.Itoa(lines))
+	out, err := c.Run("capture-pane", "-p", "-t", paneID, "-S", "-"+strconv.Itoa(lines))
+	if err != nil {
+		return out, err
+	}
+	all := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	for len(all) > 0 && strings.TrimSpace(all[len(all)-1]) == "" {
+		all = all[:len(all)-1]
+	}
+	if lines >= 0 && len(all) > lines {
+		all = all[len(all)-lines:]
+	}
+	if len(all) == 0 {
+		return "", nil
+	}
+	return strings.Join(all, "\n") + "\n", nil
 }
 
 // Kill removes the pane (and its window if it was the last pane).

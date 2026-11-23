@@ -240,6 +240,25 @@ func copyExtra(root, worktree, rel string) error {
 	return out.Close()
 }
 
+// getLogin reads the saved Provider Login. Tests replace it.
+var getLogin = logins.Get
+
+// loginEnv returns the env var holding the CLI's saved Provider Login, or
+// nothing. With no saved login the CLI runs with the user's own environment;
+// it may already be logged in on this laptop. An unavailable keychain is
+// warned about on stderr, not fatal.
+func loginEnv(cli string, stderr io.Writer) map[string]string {
+	name, secret, ok, err := getLogin(cli)
+	if err != nil {
+		fmt.Fprintf(stderr, "warning: keychain unavailable (%v); starting %s without a saved login\n", err, cli)
+		return nil
+	}
+	if ok && name != "" {
+		return map[string]string{name: secret}
+	}
+	return nil
+}
+
 // Exec prepares and replaces this process with the Agent's CLI. It runs
 // inside the Agent's tmux pane. SIRB_RESUME=1 resumes the CLI's last session.
 // On a failed setup it prints the fix and exits with the setup's exit code.
@@ -270,12 +289,8 @@ func Exec(id string) error {
 	for k, v := range penv {
 		extra[k] = v
 	}
-	// No saved login: run with the user's own environment; the CLI may
-	// already be logged in on this laptop.
-	if name, secret, ok, err := logins.Get(rec.CLI); err != nil {
-		return err
-	} else if ok && name != "" {
-		extra[name] = secret
+	for k, v := range loginEnv(rec.CLI, os.Stderr) {
+		extra[k] = v
 	}
 	env := mergeEnv(os.Environ(), extra)
 

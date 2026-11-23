@@ -64,7 +64,7 @@ func newEnv(t *testing.T) *env {
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fake := "#!/bin/sh\necho \"ARGV: $0 $*\"\necho \"TOKENLEN: ${#CLAUDE_CODE_OAUTH_TOKEN}\"\nsleep 60\n"
+	fake := "#!/bin/sh\necho \"ARGV: $0 $*\"\necho \"TOKENLEN: ${#CLAUDE_CODE_OAUTH_TOKEN}\"\n\"$SIRB_BIN\" hook done\nsleep 60\n"
 	writeFile(t, filepath.Join(bin, "claude"), fake, 0o755)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
@@ -141,6 +141,17 @@ func TestStartEndToEnd(t *testing.T) {
 	out := e.waitCapture(t, r, "TOKENLEN")
 	if !strings.Contains(out, "--settings") || !strings.Contains(out, "fix the login") {
 		t.Fatalf("argv missing --settings or task:\n%s", out)
+	}
+	// The fake claude runs `sirb hook done`.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if got, _ = Load(r.ID()); got.State == Done {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if got.State != Done {
+		t.Fatalf("state after hook done = %s", got.State)
 	}
 }
 
