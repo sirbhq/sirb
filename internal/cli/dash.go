@@ -82,7 +82,8 @@ func init() {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			fmt.Fprint(cmd.OutOrStdout(), "\x1b[?25l\n  "+dash.BlankText+"\n")
 			sig := make(chan os.Signal, 1)
-			signal.Notify(sig, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT)
+			signal.Ignore(syscall.SIGINT) // a stray ctrl+c must not kill the slot
+			signal.Notify(sig, syscall.SIGHUP, syscall.SIGTERM)
 			<-sig
 			return nil
 		},
@@ -104,7 +105,7 @@ func sidebarActions(tm *tmux.Client) tui.Actions {
 			}
 			return agent.Stop(tm, id)
 		},
-		Resume: func(id string) error { return agent.Resume(tm, id) },
+		Resume: func(id string) error { return dash.Resume(tm, id) },
 		New: func() error {
 			sirb, err := agent.SirbBinary()
 			if err != nil {

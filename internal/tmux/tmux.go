@@ -24,6 +24,9 @@ type Client struct {
 	ConfPath string
 	// ConfText is what Ensure keeps in ConfPath. Empty means Conf("").
 	ConfText string
+	// ConfIfMissing makes Ensure write ConfText only when ConfPath is
+	// missing, never replacing an existing conf.
+	ConfIfMissing bool
 	// WatchCmd runs in window 0 of session `_sirb`. When empty, `_sirb` is not created.
 	WatchCmd []string
 }
@@ -46,7 +49,32 @@ func New() (*Client, error) {
 			sirb = p
 		}
 	}
-	return &Client{Socket: socket, ConfPath: filepath.Join(config.Home(), "tmux.conf"), ConfText: Conf(sirb)}, nil
+	return &Client{
+		Socket: socket, ConfPath: filepath.Join(config.Home(), "tmux.conf"), ConfText: Conf(sirb),
+		// The conf is shared by every sirb on this machine: a throwaway
+		// binary (`go run`, a test build) must not rebind the user's keys to
+		// itself.
+		ConfIfMissing: sirb == "" || temporary(sirb),
+	}, nil
+}
+
+// temporary reports whether a binary path is a throwaway build: under the
+// temp dir or in a go-build directory.
+func temporary(path string) bool {
+	if strings.Contains(path, "go-build") {
+		return true
+	}
+	tmp := filepath.Clean(os.TempDir())
+	dirs := []string{tmp}
+	if real, err := filepath.EvalSymlinks(tmp); err == nil {
+		dirs = append(dirs, real) // macOS: /var/folders/... is /private/var/...
+	}
+	for _, dir := range dirs {
+		if strings.HasPrefix(path, dir+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 // Inside reports whether tmuxEnv (a process's $TMUX) names a client of this
@@ -96,7 +124,8 @@ func (c *Client) Ensure() error {
 	if text == "" {
 		text = Conf("")
 	}
-	if old, err := os.ReadFile(c.ConfPath); err != nil || string(old) != text {
+	old, err := os.ReadFile(c.ConfPath)
+	if err != nil || (string(old) != text && !c.ConfIfMissing) {
 		if err := os.MkdirAll(filepath.Dir(c.ConfPath), 0o755); err != nil {
 			return err
 		}

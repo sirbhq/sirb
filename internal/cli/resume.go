@@ -2,6 +2,7 @@ package cli
 
 import (
 	"github.com/sirbhq/sirb/internal/agent"
+	"github.com/sirbhq/sirb/internal/dash"
 	"github.com/spf13/cobra"
 )
 
@@ -19,7 +20,7 @@ func init() {
 			if err != nil {
 				return err
 			}
-			if err := agent.Resume(tm, rec.ID()); err != nil {
+			if err := dash.Resume(tm, rec.ID()); err != nil {
 				return err
 			}
 			return Print(cmd, rec.Name+" resumed · attach: sirb attach "+rec.Name,

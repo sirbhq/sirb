@@ -29,7 +29,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "build sirb: %v\n%s", err, out)
 		os.Exit(1)
 	}
-	sirbBinary = func() (string, error) { return sirbBin, nil }
+	SirbBinary = func() (string, error) { return sirbBin, nil }
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
@@ -335,4 +335,155 @@ func TestUnslottedAgentGoesHome(t *testing.T) {
 	if s := e.session(t, a.PaneID); s != "agents" {
 		t.Fatalf("A in %s", s)
 	}
+}
+
+// exitingCLI replaces the fake claude with one that exits by itself once
+// $SIRB_HOME/exit-now exists, and stays up when resumed (--continue).
+func exitingCLI(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	script := "#!/bin/sh\ncase \"$*\" in *--continue*) echo resumed; sleep 60; exit;; esac\n" +
+		"echo first run\nwhile [ ! -f \"$SIRB_HOME/exit-now\" ]; do sleep 0.1; done\n"
+	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// exitAndObserve makes the Agent's CLI exit naturally and lets the watcher
+// mark it stopped.
+func (e *env) exitAndObserve(t *testing.T, r agent.Record) {
+	t.Helper()
+	waitScreen(t, e.tm, r.PaneID, "first run")
+	os.WriteFile(filepath.Join(config.Home(), "exit-now"), nil, 0o644)
+	var w agent.Watcher
+	for i := 0; i < 50; i++ {
+		w.Observe(e.tm, time.Now())
+		if got, _ := agent.Load(r.ID()); got.State == agent.Stopped {
+			os.Remove(filepath.Join(config.Home(), "exit-now"))
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("agent never stopped after its CLI exited")
+}
+
+func TestResumeAfterNaturalExitTakesTheSlot(t *testing.T) {
+	e := newEnv(t)
+	exitingCLI(t)
+	a := e.start(t, "a")
+	if err := Show(e.tm, a.ID()); err != nil {
+		t.Fatal(err)
+	}
+	e.exitAndObserve(t, a)
+
+	// `sirb resume`, as the user runs it, on this test's tmux server.
+	cmd := exec.Command(sirbBin, "resume", "a")
+	cmd.Dir = e.root
+	cmd.Env = append(os.Environ(), "SIRB_TMUX_SOCKET="+e.tm.Socket)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("sirb resume: %v\n%s", err, out)
+	}
+	got, _ := agent.Load(a.ID())
+	if got.PaneID == a.PaneID || got.State != agent.Working {
+		t.Fatalf("record = %+v", got)
+	}
+	waitScreen(t, e.tm, got.PaneID, "resumed")
+	if s := e.session(t, got.PaneID); s != "dash" {
+		t.Fatalf("resumed pane in %s, want dash", s)
+	}
+	ps, _ := listPanes(e.tm)
+	for ph, shown := range e.state(t).Slots {
+		if shown != got.PaneID {
+			t.Fatalf("slot %s shows %q, want %s", ph, shown, got.PaneID)
+		}
+		if ps[ph].dead || ps[shown].dead {
+			t.Fatalf("dead pane tracked by dash.json: %s=%s", ph, shown)
+		}
+	}
+	for id, p := range ps {
+		if p.inDash() && p.dead {
+			t.Fatalf("dead pane %s left in the dash", id)
+		}
+	}
+}
+
+func TestHealClearsDeadAndStaleShownPanes(t *testing.T) {
+	e := newEnv(t)
+	exitingCLI(t)
+	a := e.start(t, "a")
+	if err := Show(e.tm, a.ID()); err != nil {
+		t.Fatal(err)
+	}
+	e.exitAndObserve(t, a)
+	if err := prepare(e.tm); err != nil {
+		t.Fatal(err)
+	}
+	for _, shown := range e.state(t).Slots {
+		if shown != "" {
+			t.Fatalf("slot still shows the dead pane %s", shown)
+		}
+	}
+	// The record still points at the dead pane: it is kept, at home.
+	if s := e.session(t, a.PaneID); s != "agents" {
+		t.Fatalf("dead pane in %s", s)
+	}
+	if err := Show(e.tm, a.ID()); err == nil {
+		t.Fatal("Show of a stopped Agent should fail")
+	}
+
+	// A shown dead pane its record no longer points to is killed.
+	b := e.start(t, "b")
+	if err := Show(e.tm, b.ID()); err != nil {
+		t.Fatal(err)
+	}
+	e.exitAndObserve(t, b)
+	agent.Update(b.ID(), func(r *agent.Record) { r.PaneID = "%999" })
+	if err := prepare(e.tm); err != nil {
+		t.Fatal(err)
+	}
+	if ps, _ := listPanes(e.tm); func() bool { _, ok := ps[b.PaneID]; return ok }() {
+		t.Fatal("stale dead pane not killed")
+	}
+	// A live pane whose record moved on goes home but is never killed.
+	c := e.start(t, "c")
+	if err := Show(e.tm, c.ID()); err != nil {
+		t.Fatal(err)
+	}
+	agent.Update(c.ID(), func(r *agent.Record) { r.PaneID = "%999" })
+	if err := prepare(e.tm); err != nil {
+		t.Fatal(err)
+	}
+	if s := e.session(t, c.PaneID); s != "agents" {
+		t.Fatalf("live stale pane in %s", s)
+	}
+}
+
+func TestHealRespawnsDeadPlaceholder(t *testing.T) {
+	e := newEnv(t)
+	var ph string
+	for k := range e.state(t).Slots {
+		ph = k
+	}
+	waitScreen(t, e.tm, ph, BlankText)
+	// ctrl+c does not kill a placeholder.
+	e.tm.Run("send-keys", "-t", ph, "C-c")
+	time.Sleep(300 * time.Millisecond)
+	if ps, _ := listPanes(e.tm); ps[ph].dead {
+		t.Fatal("ctrl+c killed the placeholder")
+	}
+	e.tm.Run("respawn-pane", "-k", "-t", ph, "true")
+	for i := 0; i < 50; i++ {
+		if ps, _ := listPanes(e.tm); ps[ph].dead {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := prepare(e.tm); err != nil {
+		t.Fatal(err)
+	}
+	if ps, _ := listPanes(e.tm); ps[ph].dead {
+		t.Fatal("placeholder still dead")
+	}
+	waitScreen(t, e.tm, ph, BlankText)
 }

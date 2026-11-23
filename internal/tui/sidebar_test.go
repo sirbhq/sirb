@@ -132,3 +132,17 @@ func TestSidebarKeepsSelectionAcrossRefresh(t *testing.T) {
 		t.Fatalf("selected = %s", m.selected())
 	}
 }
+
+func TestSidebarRefreshClearsErrorAndMemNA(t *testing.T) {
+	m := loaded(t, Actions{Show: func(string) error { return errors.New("boom") }})
+	m, cmd := step(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	m, _ = step(t, m, cmd())
+	m, _ = step(t, m, dataMsg{recs: fleet(), machErr: errors.New("no gopsutil")})
+	v := m.View()
+	if strings.Contains(v, "boom") {
+		t.Fatalf("error not cleared by a good refresh:\n%s", v)
+	}
+	if !strings.Contains(v, "laptop mem n/a") {
+		t.Fatalf("want a mem n/a line:\n%s", v)
+	}
+}

@@ -27,8 +27,8 @@ const SidebarWidth = 34
 // BlankText is what an empty slot shows.
 const BlankText = "select an agent ↑↓ enter · ctrl+b n new agent"
 
-// sirbBinary is the sirb the sidebar and placeholder panes run. Tests replace it.
-var sirbBinary = agent.SirbBinary
+// SirbBinary is the sirb the sidebar and placeholder panes run. Tests replace it.
+var SirbBinary = agent.SirbBinary
 
 // State is dash.json: placeholder pane id -> the Agent pane shown in its
 // place, or "" when the slot shows its placeholder.
@@ -157,7 +157,7 @@ func envArgs() []string {
 // newSlot splits target and starts a placeholder in the new pane. focus
 // makes the new pane the active one.
 func newSlot(c *tmux.Client, target string, vertical, focus bool) (string, error) {
-	sirb, err := sirbBinary()
+	sirb, err := SirbBinary()
 	if err != nil {
 		return "", err
 	}
@@ -183,7 +183,7 @@ func newSlot(c *tmux.Client, target string, vertical, focus bool) (string, error
 
 // build creates session `dash` from scratch: the sidebar and one empty slot.
 func build(c *tmux.Client) (State, error) {
-	sirb, err := sirbBinary()
+	sirb, err := SirbBinary()
 	if err != nil {
 		return State{}, err
 	}
@@ -278,11 +278,31 @@ func heal(c *tmux.Client, create bool) (State, map[string]pane, error) {
 			continue
 		}
 		if shown != "" {
-			if a, ok := ps[shown]; ok && a.inDash() && !p.inDash() {
-				continue
+			a, ok := ps[shown]
+			if ok && a.inDash() && !p.inDash() {
+				if live(a, shown) {
+					continue
+				}
+				// Dead, or no longer its Agent's pane (resumed elsewhere): send it home.
+				if err := c.Swap(shown, ph); err != nil {
+					return State{}, nil, err
+				}
+				a.session, a.window, p.session, p.window = p.session, p.window, a.session, a.window
+				ps[shown], ps[ph] = a, p
+				if a.dead && !current(a, shown) {
+					if err := c.Kill(shown); err != nil {
+						return State{}, nil, err
+					}
+					delete(ps, shown)
+				}
 			}
 			st.Slots[ph] = "" // not where dash.json says
 			changed = true
+		}
+		if p.inDash() && p.dead {
+			if err := respawnBlank(c, ph); err != nil {
+				return State{}, nil, err
+			}
 		}
 		if !p.inDash() {
 			// Stranded outside the dash, e.g. its Agent's pane was killed while shown.
@@ -332,6 +352,26 @@ func heal(c *tmux.Client, create bool) (State, map[string]pane, error) {
 		}
 	}
 	return st, ps, nil
+}
+
+// current reports whether the pane is still the PaneID of the Agent it is tagged with.
+func current(p pane, id string) bool {
+	rec, err := agent.Load(p.agent)
+	return err == nil && rec.PaneID == id
+}
+
+// live reports whether an Agent pane is running and still its Agent's pane.
+func live(p pane, id string) bool { return !p.dead && p.agent != "" && current(p, id) }
+
+// respawnBlank restarts a dead placeholder.
+func respawnBlank(c *tmux.Client, ph string) error {
+	sirb, err := SirbBinary()
+	if err != nil {
+		return err
+	}
+	args := append(append([]string{"respawn-pane", "-k", "-t", ph}, envArgs()...), "--", sirb, "blank")
+	_, err = c.Run(args...)
+	return err
 }
 
 func hasKey(m map[string]string, k string) bool {
@@ -393,7 +433,11 @@ func Open(c *tmux.Client) error {
 
 // Show puts the Agent's pane into the target slot and marks it seen. An
 // Agent already shown in some slot just gets that slot focused.
-func Show(c *tmux.Client, agentID string) error {
+func Show(c *tmux.Client, agentID string) error { return showIn(c, agentID, "") }
+
+// showIn is Show into slot ph, or into the target slot when ph is "" or no
+// longer a slot.
+func showIn(c *tmux.Client, agentID, ph string) error {
 	rec, err := agent.Load(agentID)
 	if err != nil {
 		return err
@@ -403,7 +447,7 @@ func Show(c *tmux.Client, agentID string) error {
 		if err != nil {
 			return err
 		}
-		if p, ok := ps[rec.PaneID]; !ok || p.agent != agentID {
+		if p, ok := ps[rec.PaneID]; !ok || p.dead || p.agent != agentID {
 			return fmt.Errorf("%s is not running; resume it first", agentID)
 		}
 		for _, shown := range st.Slots {
@@ -412,7 +456,9 @@ func Show(c *tmux.Client, agentID string) error {
 				return err
 			}
 		}
-		ph := target(st, ps)
+		if !hasKey(st.Slots, ph) {
+			ph = target(st, ps)
+		}
 		if cur := st.Slots[ph]; cur != "" {
 			if err := c.Swap(cur, ph); err != nil {
 				return err
@@ -438,6 +484,26 @@ func Show(c *tmux.Client, agentID string) error {
 	return agent.MarkSeen(agentID)
 }
 
+// Resume resumes a stopped Agent. If its old pane was shown, the old pane
+// goes home and the new one takes its slot.
+func Resume(c *tmux.Client, agentID string) error {
+	rec, err := agent.Load(agentID)
+	if err != nil {
+		return err
+	}
+	ph, err := release(c, rec.PaneID)
+	if err != nil {
+		return err
+	}
+	if err := agent.Resume(c, agentID); err != nil {
+		return err
+	}
+	if ph == "" {
+		return nil
+	}
+	return showIn(c, agentID, ph)
+}
+
 // Split splits the target slot's visible pane (vertical: one above the
 // other) and adds the new pane as an empty slot, focused.
 func Split(c *tmux.Client, vertical bool) error {
@@ -457,25 +523,44 @@ func Split(c *tmux.Client, vertical bool) error {
 
 // Release sends a shown pane home. A pane that isn't shown is left alone.
 func Release(c *tmux.Client, paneID string) error {
+	_, err := release(c, paneID)
+	return err
+}
+
+// release is Release, returning the slot the pane was shown in, or "". It
+// looks the pane up before healing, which would clear a dead pane's slot.
+func release(c *tmux.Client, paneID string) (slot string, err error) {
 	if paneID == "" {
-		return nil
+		return "", nil
 	}
-	return agent.WithLock(func() error {
-		st, _, err := heal(c, false)
+	err = agent.WithLock(func() error {
+		st := loadState()
+		ps, err := listPanes(c)
 		if err != nil {
 			return err
 		}
 		for ph, shown := range st.Slots {
-			if shown == paneID {
-				if err := c.Swap(paneID, ph); err != nil {
-					return err
-				}
-				st.Slots[ph] = ""
-				return saveState(st)
+			if shown != paneID {
+				continue
 			}
+			if p, ok := ps[paneID]; ok && p.inDash() {
+				if _, ok := ps[ph]; ok {
+					if err := c.Swap(paneID, ph); err != nil {
+						return err
+					}
+					st.Slots[ph] = ""
+					if err := saveState(st); err != nil {
+						return err
+					}
+					slot = ph
+				}
+			}
+			break
 		}
-		return nil
+		_, _, err = heal(c, false)
+		return err
 	})
+	return slot, err
 }
 
 // Selected is the Agent shown in the active slot of the dash or, when the

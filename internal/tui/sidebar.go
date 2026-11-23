@@ -31,6 +31,7 @@ type Sidebar struct {
 	act    Actions
 	recs   []agent.Record
 	mach   usage.MachineStatus
+	machOK bool
 	cursor int
 	width  int
 	err    string
@@ -39,9 +40,10 @@ type Sidebar struct {
 type (
 	tickMsg struct{}
 	dataMsg struct {
-		recs []agent.Record
-		mach usage.MachineStatus
-		err  error
+		recs    []agent.Record
+		mach    usage.MachineStatus
+		machErr error
+		err     error
 	}
 	doneMsg struct{ err error }
 )
@@ -61,9 +63,7 @@ func (m Sidebar) refresh() tea.Cmd {
 			d.recs, d.err = load()
 		}
 		if machine != nil {
-			if ms, err := machine(); err == nil {
-				d.mach = ms
-			}
+			d.mach, d.machErr = machine()
 		}
 		return d
 	}
@@ -101,7 +101,8 @@ func (m Sidebar) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		prev := m.selected()
-		m.recs, m.mach = groupByWorkspace(msg.recs), msg.mach
+		m.err = ""
+		m.recs, m.mach, m.machOK = groupByWorkspace(msg.recs), msg.mach, msg.machErr == nil
 		m.cursor = 0
 		for i, r := range m.recs {
 			if r.ID() == prev {
@@ -228,8 +229,10 @@ func (m Sidebar) View() string {
 		i = j
 	}
 	b = append(b, "", m.line(styleHeader.Render("FLEET"), ""))
-	if m.mach.Name != "" {
+	if m.machOK {
 		b = append(b, m.line(fmt.Sprintf("%s mem %.0f%% %s", m.mach.Name, m.mach.MemPct, bar(m.mach.MemPct)), ""))
+	} else {
+		b = append(b, m.line("laptop mem n/a", ""))
 	}
 	agents := "agents"
 	if running == 1 {

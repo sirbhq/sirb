@@ -253,3 +253,42 @@ func TestInside(t *testing.T) {
 		t.Fatal("Inside wrong")
 	}
 }
+
+func TestTemporaryBinaryKeepsExistingConf(t *testing.T) {
+	for path, want := range map[string]bool{
+		filepath.Join(os.TempDir(), "x", "sirb"):        true,
+		"/Users/me/Library/Caches/go-build/ab/exe/sirb": true,
+		"/var/folders/xy/T/go-build123/b001/exe/sirb":   true,
+		"/usr/local/bin/sirb":                           false,
+		"/Users/me/repos/sirb/sirb":                     false,
+	} {
+		if got := temporary(path); got != want {
+			t.Errorf("temporary(%s) = %v, want %v", path, got, want)
+		}
+	}
+
+	// This test binary is temporary: New must not rewrite an existing conf.
+	t.Setenv("SIRB_HOME", t.TempDir())
+	c, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Socket = fmt.Sprintf("sirb-test-%d", rand.Int63())
+	t.Cleanup(func() { c.Run("kill-server") })
+	if err := os.WriteFile(c.ConfPath, []byte("set -g mouse on\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(c.ConfPath); string(b) != "set -g mouse on\n" {
+		t.Fatalf("conf rewritten by a temporary binary: %q", b)
+	}
+	os.Remove(c.ConfPath)
+	if err := c.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(c.ConfPath); string(b) != c.ConfText {
+		t.Fatal("missing conf not written")
+	}
+}
