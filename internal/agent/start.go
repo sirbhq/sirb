@@ -18,12 +18,19 @@ import (
 	"github.com/sirbhq/sirb/internal/gitx"
 	"github.com/sirbhq/sirb/internal/logins"
 	"github.com/sirbhq/sirb/internal/tmux"
+	"github.com/sirbhq/sirb/internal/usage"
 	"github.com/sirbhq/sirb/internal/workspace"
 )
 
-// localFull reports whether the laptop is Full and why. Task 9 replaces it
-// with usage.LocalFull; until then the laptop is never Full.
-var localFull = func() (bool, string) { return false, "" }
+// localFull reports whether the laptop is Full and why. Tests replace it.
+var localFull = func() (bool, string, error) {
+	g, err := config.LoadGlobal()
+	if err != nil {
+		return false, "", err
+	}
+	full, why := usage.LocalFull(g)
+	return full, why, nil
+}
 
 // StartOpts describes one new Agent.
 type StartOpts struct {
@@ -72,8 +79,14 @@ func Start(o StartOpts) (rec Record, err error) {
 	if _, err := exec.LookPath(ad.Binary()); err != nil {
 		return Record{}, fmt.Errorf("%s is not installed or not on PATH", ad.Binary())
 	}
-	if full, why := localFull(); full && !o.Force {
-		return Record{}, fmt.Errorf("the laptop is Full (%s); use --force to start anyway", why)
+	if !o.Force {
+		full, why, err := localFull()
+		if err != nil {
+			return Record{}, err
+		}
+		if full {
+			return Record{}, fmt.Errorf("laptop is Full (%s); stop an agent or use --force", why)
+		}
 	}
 	sirb := o.SirbPath
 	if sirb == "" {
@@ -135,25 +148,45 @@ func Start(o StartOpts) (rec Record, err error) {
 		return rec, err
 	}
 
+	pane, err := openWindow(o.Tmux, rec, sirb, nil, nil)
+	if err != nil {
+		return rec, err
+	}
+	rec.PaneID = pane
+	return rec, nil
+}
+
+// openWindow opens rec's tmux window exactly as Start and Resume both need
+// it: env for the Agent and its hooks, `sirb exec-agent` as the command, the
+// pane tagged with the Agent. extraEnv adds to the env (Resume adds
+// SIRB_RESUME=1). The new PaneID is saved together with apply's change to the
+// record. A failure after the window exists closes it again.
+func openWindow(c *tmux.Client, rec Record, sirb string, extraEnv map[string]string, apply func(*Record)) (string, error) {
 	tenv := map[string]string{"SIRB_AGENT": rec.ID(), "SIRB_BIN": sirb}
 	for _, k := range []string{"SIRB_HOME", "SIRB_KEYCHAIN_SERVICE", "PATH"} {
 		if v := os.Getenv(k); v != "" {
 			tenv[k] = v
 		}
 	}
-	pane, err := o.Tmux.NewWindow("agents", rec.ID(), rec.Worktree, []string{sirb, "exec-agent", rec.ID()}, tenv)
+	for k, v := range extraEnv {
+		tenv[k] = v
+	}
+	pane, err := c.NewWindow("agents", rec.ID(), rec.Worktree, []string{sirb, "exec-agent", rec.ID()}, tenv)
 	if err != nil {
-		return rec, err
+		return "", err
 	}
-	// From here the window exists too; a failure must close it.
-	if err = o.Tmux.TagPane(pane, rec.ID()); err != nil {
-		return rec, errors.Join(err, o.Tmux.Kill(pane))
+	if err := c.TagPane(pane, rec.ID()); err != nil {
+		return "", errors.Join(err, c.Kill(pane))
 	}
-	rec.PaneID = pane
-	if err = Update(rec.ID(), func(r *Record) { r.PaneID = pane }); err != nil {
-		return rec, errors.Join(err, o.Tmux.Kill(pane))
+	if err := Update(rec.ID(), func(r *Record) {
+		r.PaneID = pane
+		if apply != nil {
+			apply(r)
+		}
+	}); err != nil {
+		return "", errors.Join(err, c.Kill(pane))
 	}
-	return rec, nil
+	return pane, nil
 }
 
 // rollback undoes a Start that failed after AddWorktree. The branch was

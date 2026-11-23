@@ -29,6 +29,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "build sirb: %v\n%s", err, out)
 		os.Exit(1)
 	}
+	localFull = func() (bool, string, error) { return false, "", nil } // never depend on this machine's load
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
@@ -340,5 +341,19 @@ func writeFile(t *testing.T, path, content string, mode os.FileMode) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), mode); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestStartRefusesWhenFull(t *testing.T) {
+	e := newEnv(t)
+	old := localFull
+	localFull = func() (bool, string, error) { return true, "memory 83% ≥ 80%", nil }
+	t.Cleanup(func() { localFull = old })
+	_, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "t", Tmux: e.tm, SirbPath: sirbBin})
+	if err == nil || err.Error() != "laptop is Full (memory 83% ≥ 80%); stop an agent or use --force" {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "t", Tmux: e.tm, SirbPath: sirbBin, Force: true}); err != nil {
+		t.Fatalf("with Force: %v", err)
 	}
 }

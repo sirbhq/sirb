@@ -2,7 +2,10 @@
 // their own files via func init() { root.AddCommand(...) }.
 package cli
 
-import "github.com/spf13/cobra"
+import (
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+)
 
 // Version is set via -ldflags at release time.
 var Version = "dev"
@@ -26,7 +29,7 @@ func init() {
 	})
 }
 
-// Root returns the root command. It resets the --json flag and the output
+// Root returns the root command. It resets the --json flag, every command's local flags and the output
 // and argument overrides so it is safe to call repeatedly (tests).
 func Root() *cobra.Command {
 	root.PersistentFlags().Set("json", "false")
@@ -34,5 +37,12 @@ func Root() *cobra.Command {
 	root.SetOut(nil)
 	root.SetErr(nil)
 	root.SetArgs(nil)
+	// Local flags keep their values between Execute calls; reset them.
+	for _, c := range root.Commands() {
+		c.Flags().VisitAll(func(f *pflag.Flag) {
+			f.Value.Set(f.DefValue)
+			f.Changed = false
+		})
+	}
 	return root
 }

@@ -1,0 +1,83 @@
+package usage
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+	"time"
+
+	"github.com/sirbhq/sirb/internal/config"
+)
+
+func withMachine(t *testing.T, m MachineStatus) {
+	t.Helper()
+	old := machine
+	machine = func() (MachineStatus, error) { return m, nil }
+	t.Cleanup(func() { machine = old })
+}
+
+func TestLocalFull(t *testing.T) {
+	g := config.Global{
+		Full:     config.Thresholds{Memory: 80, Disk: 80, CPU: 80},
+		Headroom: config.HeadroomCfg{MemoryGB: 4},
+	}
+	cases := []struct {
+		name string
+		m    MachineStatus
+		full bool
+		why  string
+	}{
+		{"memory", MachineStatus{MemPct: 85, DiskPct: 50, CPUPct: 50, MemAvailGB: 10}, true, "memory 85% ≥ 80%"},
+		{"disk", MachineStatus{MemPct: 50, DiskPct: 91, CPUPct: 50, MemAvailGB: 10}, true, "disk 91% ≥ 80%"},
+		{"cpu", MachineStatus{MemPct: 50, DiskPct: 50, CPUPct: 80, MemAvailGB: 10}, true, "cpu 80% ≥ 80%"},
+		{"fine", MachineStatus{MemPct: 50, DiskPct: 50, CPUPct: 50, MemAvailGB: 10}, false, ""},
+		{"headroom", MachineStatus{MemPct: 50, DiskPct: 50, CPUPct: 50, MemAvailGB: 3}, true, "free memory 3.0 GB < 4 GB headroom"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			withMachine(t, c.m)
+			full, why := LocalFull(g)
+			if full != c.full || why != c.why {
+				t.Fatalf("got %v %q, want %v %q", full, why, c.full, c.why)
+			}
+		})
+	}
+}
+
+func TestAgentUsageSumsChildren(t *testing.T) {
+	cmd := exec.Command("sh", "-c", "sleep 30 & sleep 30")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	time.Sleep(300 * time.Millisecond) // let sh fork
+
+	u, err := Agent(cmd.Process.Pid, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.MemMB <= 0 || u.Procs < 2 {
+		t.Fatalf("usage = %+v, want MemMB > 0 and 2+ processes", u)
+	}
+}
+
+func TestDiskCached(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeBytes(dir+"/a", 2<<20); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := Agent(0, dir)
+	if a.DiskMB != 2 {
+		t.Fatalf("DiskMB = %d, want 2", a.DiskMB)
+	}
+	if err := writeBytes(dir+"/b", 2<<20); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := Agent(0, dir); b.DiskMB != 2 {
+		t.Fatalf("cached DiskMB = %d, want 2 (30s cache)", b.DiskMB)
+	}
+}
+
+func writeBytes(path string, n int) error {
+	return os.WriteFile(path, make([]byte, n), 0o644)
+}
