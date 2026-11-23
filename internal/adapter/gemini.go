@@ -6,7 +6,10 @@
 //     policy file and passes `--policy <file>` ("Additional policy files or
 //     directories to load"), one rule per Permission Rule:
 //     `toolName = "run_shell_command"`, `commandPrefix = "<rule>"`,
-//     `decision = "allow"`. Unlisted shell commands keep the default
+//     `decision = "allow"`. commandPrefix is word-bounded: the prefix must be
+//     followed by whitespace or the end of the command, so `git` doesn't
+//     approve `gitk` (buildArgsPatterns / COMMAND_PREFIX_BOUNDARY in
+//     packages/core/src/policy/utils.ts). Unlisted shell commands keep the default
 //     `ask_user`. https://github.com/google-gemini/gemini-cli/blob/main/docs/reference/policy-engine.md
 //     Deviation from the plan, which suggested --allowed-tools.
 //   - Hooks: `{"hooks": {"<Event>": [{"matcher": "...", "hooks": [{"type":
@@ -48,6 +51,9 @@ func (gemini) Binary() string { return "gemini" }
 func (gemini) HasHooks() bool { return true }
 
 func (gemini) Prepare(dir string, allow []string, hook string) (map[string]string, []string, error) {
+	if err := checkRules(allow); err != nil {
+		return nil, nil, err
+	}
 	settings := map[string]any{"hooks": map[string][]hookGroup{
 		"BeforeAgent":  commandHook("", hook, "working"),
 		"AfterTool":    commandHook("*", hook, "working"),

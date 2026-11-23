@@ -82,6 +82,17 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// checkRules rejects Permission Rules that can't be translated safely: empty
+// ones, and ones with "(" or ")", which would break Claude's Bash(...) syntax.
+func checkRules(allow []string) error {
+	for _, r := range allow {
+		if strings.TrimSpace(r) == "" || strings.ContainsAny(r, "()") {
+			return fmt.Errorf("permission rule %q is not allowed: it must be a non-empty command prefix without \"(\" or \")\"", r)
+		}
+	}
+	return nil
+}
+
 // withTask returns argv with task appended when it is not empty.
 func withTask(argv []string, task string) []string {
 	if task == "" {

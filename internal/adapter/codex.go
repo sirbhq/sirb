@@ -43,6 +43,9 @@ func (codex) Binary() string { return "codex" }
 func (codex) HasHooks() bool { return false }
 
 func (codex) Prepare(dir string, allow []string, hook string) (map[string]string, []string, error) {
+	if err := checkRules(allow); err != nil {
+		return nil, nil, err
+	}
 	// The -c value is parsed as TOML; JSON strings are valid TOML basic strings.
 	var items []string
 	for _, s := range []string{hook, "hook", "done"} {

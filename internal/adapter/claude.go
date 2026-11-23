@@ -46,6 +46,9 @@ type claudePermissions struct {
 }
 
 func (claude) Prepare(dir string, allow []string, hook string) (map[string]string, []string, error) {
+	if err := checkRules(allow); err != nil {
+		return nil, nil, err
+	}
 	s := claudeSettings{Hooks: map[string][]hookGroup{
 		"UserPromptSubmit": commandHook("", hook, "working"),
 		"PostToolUse":      commandHook("*", hook, "working"),

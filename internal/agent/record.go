@@ -4,7 +4,9 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -122,6 +124,9 @@ func List() ([]Record, error) {
 			continue
 		}
 		r, err := readRecord(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // deleted since the Glob
+		}
 		if err != nil {
 			return nil, err
 		}

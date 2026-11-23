@@ -3,7 +3,10 @@
 // `strings` of the binary) and https://opencode.ai/docs/:
 //
 //   - Allow list: OPENCODE_CONFIG_CONTENT with
-//     `{"permission":{"bash":{"*":"ask","<rule>*":"allow",...}}}`. `opencode
+//     `{"permission":{"bash":{"*":"ask","<rule>":"allow","<rule> *":"allow",...}}}`.
+//     Each rule gives an exact pattern plus "<rule> *" (the rule, a space,
+//     anything), so `git` approves `git status` but not `gitk`; `*` matches
+//     any characters, so a bare "<rule>*" would be a plain string prefix. `opencode
 //     debug agent build` shows these become ordered rules and the last
 //     matching rule wins, so "*":"ask" must come first; Prepare writes the
 //     JSON in that order. Bash is allowed by default in OpenCode, so "*":"ask"
@@ -84,6 +87,9 @@ export default { id: "sirb", server: SirbPlugin };
 `
 
 func (opencode) Prepare(dir string, allow []string, hook string) (map[string]string, []string, error) {
+	if err := checkRules(allow); err != nil {
+		return nil, nil, err
+	}
 	h, err := json.Marshal(hook)
 	if err != nil {
 		return nil, nil, err
@@ -96,11 +102,13 @@ func (opencode) Prepare(dir string, allow []string, hook string) (map[string]str
 	var b strings.Builder
 	b.WriteString(`{"permission":{"bash":{"*":"ask"`)
 	for _, r := range allow {
-		k, err := json.Marshal(r + "*")
-		if err != nil {
-			return nil, nil, err
+		for _, pat := range []string{r, r + " *"} {
+			k, err := json.Marshal(pat)
+			if err != nil {
+				return nil, nil, err
+			}
+			b.WriteString("," + string(k) + `:"allow"`)
 		}
-		b.WriteString("," + string(k) + `:"allow"`)
 	}
 	u, err := json.Marshal((&url.URL{Scheme: "file", Path: plugin}).String())
 	if err != nil {

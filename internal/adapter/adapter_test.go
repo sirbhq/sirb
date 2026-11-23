@@ -1,12 +1,17 @@
 package adapter
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/BurntSushi/toml"
 )
 
 func readClaudeSettings(t *testing.T, allow []string, hook string) (map[string]any, []string) {
@@ -116,5 +121,142 @@ func TestGetUnknown(t *testing.T) {
 	want := `unknown agent CLI "aider" (supported: claude, codex, gemini, opencode)`
 	if err == nil || err.Error() != want {
 		t.Fatalf("err = %v, want %s", err, want)
+	}
+}
+
+// loginLike reports text that looks like a Provider Login env var name.
+var loginLike = regexp.MustCompile(`(?i)(API_KEY|TOKEN|SECRET|PASSWORD|OAUTH)`)
+
+// prepare runs Prepare in a fresh dir and fails the test if any env, arg or
+// written file mentions something login-like.
+func prepare(t *testing.T, name string, allow []string, hook string) (string, map[string]string, []string) {
+	t.Helper()
+	a, err := Get(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	env, args, err := a.Prepare(dir, allow, hook)
+	if err != nil {
+		t.Fatalf("%s.Prepare: %v", name, err)
+	}
+	var all []string
+	for k, v := range env {
+		all = append(all, k, v)
+	}
+	all = append(all, args...)
+	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		b, err := os.ReadFile(filepath.Join(dir, f.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, string(b))
+	}
+	for _, s := range all {
+		if m := loginLike.FindString(s); m != "" {
+			t.Errorf("%s.Prepare output contains login-like %q", name, m)
+		}
+	}
+	return dir, env, args
+}
+
+func TestCodexPrepare(t *testing.T) {
+	dir, env, args := prepare(t, "codex", []string{"pnpm test"}, `/Users/a b/"q"/sirb`)
+	if len(env) != 0 || len(args) != 2 || args[0] != "-c" {
+		t.Fatalf("env = %v, args = %q", env, args)
+	}
+	var cfg struct{ Notify []string }
+	if _, err := toml.Decode(args[1], &cfg); err != nil {
+		t.Fatalf("-c value %q is not TOML: %v", args[1], err)
+	}
+	if want := []string{`/Users/a b/"q"/sirb`, "hook", "done"}; !reflect.DeepEqual(cfg.Notify, want) {
+		t.Fatalf("notify = %q, want %q", cfg.Notify, want)
+	}
+	if files, _ := os.ReadDir(dir); len(files) != 0 {
+		t.Fatalf("codex Prepare wrote files: %v", files)
+	}
+}
+
+func TestGeminiPrepare(t *testing.T) {
+	dir, env, args := prepare(t, "gemini", []string{"pnpm test", `say "hi"`}, "/x/sirb")
+	policy := filepath.Join(dir, "gemini-policy.toml")
+	if !reflect.DeepEqual(args, []string{"--policy", policy}) {
+		t.Fatalf("args = %q", args)
+	}
+	var p struct {
+		Rule []struct {
+			ToolName, CommandPrefix, Decision string
+			Priority                          int
+		}
+	}
+	if _, err := toml.DecodeFile(policy, &p); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Rule) != 2 || p.Rule[1].CommandPrefix != `say "hi"` || p.Rule[0].ToolName != "run_shell_command" || p.Rule[0].Decision != "allow" {
+		t.Fatalf("policy rules = %+v", p.Rule)
+	}
+	b, err := os.ReadFile(env["GEMINI_CLI_SYSTEM_DEFAULTS_PATH"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s map[string]any
+	if err := json.Unmarshal(b, &s); err != nil {
+		t.Fatal(err)
+	}
+	if got := settingsHook(t, s, "AfterAgent"); got != "/x/sirb hook done" {
+		t.Fatalf("AfterAgent hook = %q", got)
+	}
+
+	_, _, args = prepare(t, "gemini", nil, "/x/sirb")
+	if len(args) != 0 {
+		t.Fatalf("no rules gave args %q", args)
+	}
+}
+
+func TestOpenCodePrepare(t *testing.T) {
+	dir, env, args := prepare(t, "opencode", []string{"git", "pnpm test"}, "/x/sirb")
+	if len(args) != 0 {
+		t.Fatalf("args = %q", args)
+	}
+	content := env["OPENCODE_CONFIG_CONTENT"]
+	var cfg struct {
+		Permission struct{ Bash json.RawMessage }
+		Plugin     []string
+	}
+	if err := json.Unmarshal([]byte(content), &cfg); err != nil {
+		t.Fatalf("OPENCODE_CONFIG_CONTENT is not JSON: %v\n%s", err, content)
+	}
+	// Order matters (last matching rule wins), so decode the bash map as tokens.
+	dec := json.NewDecoder(bytes.NewReader(cfg.Permission.Bash))
+	dec.Token()
+	var pairs []string
+	for dec.More() {
+		k, _ := dec.Token()
+		v, _ := dec.Token()
+		pairs = append(pairs, k.(string)+"="+v.(string))
+	}
+	want := []string{"*=ask", "git=allow", "git *=allow", "pnpm test=allow", "pnpm test *=allow"}
+	if !reflect.DeepEqual(pairs, want) {
+		t.Fatalf("bash rules = %q, want %q", pairs, want)
+	}
+	plugin := filepath.Join(dir, "sirb-opencode.js")
+	if len(cfg.Plugin) != 1 || cfg.Plugin[0] != "file://"+plugin {
+		t.Fatalf("plugin = %q, want file://%s", cfg.Plugin, plugin)
+	}
+	if b, err := os.ReadFile(plugin); err != nil || !strings.Contains(string(b), `const HOOK = "/x/sirb";`) {
+		t.Fatalf("plugin file: %v\n%s", err, b)
+	}
+}
+
+func TestRejectsBadRules(t *testing.T) {
+	for _, name := range []string{"claude", "codex", "gemini", "opencode"} {
+		a, _ := Get(name)
+		for _, rule := range []string{"rm (x)", " "} {
+			_, _, err := a.Prepare(t.TempDir(), []string{"pnpm test", rule}, "/x/sirb")
+			if err == nil || !strings.Contains(err.Error(), strconv.Quote(rule)) {
+				t.Errorf("%s.Prepare(%q) err = %v, want one naming the rule", name, rule, err)
+			}
+		}
 	}
 }
