@@ -180,6 +180,49 @@ func DiffStat(root, base, branch string) (added, removed int, err error) {
 	return added, removed, nil
 }
 
+// Merged reports whether the agent's work (base..branch) is already in
+// root's HEAD: its commits are ancestors of HEAD, or, after a cherry-pick or
+// squash merge gave them other ids, the whole patch base..branch is in HEAD's
+// tree (it reverse-applies cleanly). No agent commits counts as merged.
+func Merged(root, base, branch string) (bool, error) {
+	n, err := out(root, "rev-list", "--count", "HEAD.."+branch, "^"+base)
+	if err != nil {
+		return false, err
+	}
+	if n == "0" {
+		return true, nil
+	}
+	patch, err := run(root, nil, "diff", "--binary", base, branch)
+	if err != nil {
+		return false, err
+	}
+	if patch == "" {
+		return true, nil
+	}
+	tmp, err := os.CreateTemp("", "sirb-index-*")
+	if err != nil {
+		return false, err
+	}
+	tmp.Close()
+	defer os.Remove(tmp.Name())
+	env := []string{"GIT_INDEX_FILE=" + tmp.Name()}
+	if _, err := run(root, env, "read-tree", "HEAD"); err != nil {
+		return false, err
+	}
+	cmd := exec.Command("git", "apply", "--cached", "--check", "-R")
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), env...)
+	cmd.Stdin = strings.NewReader(patch)
+	return cmd.Run() == nil, nil
+}
+
+// Dirty reports whether the worktree has uncommitted changes, untracked
+// non-ignored files included.
+func Dirty(worktree string) (bool, error) {
+	s, err := out(worktree, "status", "--porcelain")
+	return s != "", err
+}
+
 // Merge applies only the agent's commits (base..branch) onto the branch
 // checked out in root, as individual commits or, with squash, one commit
 // "sirb: <branch>". It is all-or-nothing: it refuses up front when the index

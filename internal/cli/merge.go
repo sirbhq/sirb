@@ -50,8 +50,12 @@ func runMerge(cmd *cobra.Command, args []string) error {
 			return errors.New("not merged")
 		}
 	}
+	// Whatever the Agent has not committed yet belongs in the merge too.
+	if err := agent.Checkpoint(rec); err != nil {
+		return err
+	}
 	if rec.State == agent.Working {
-		fmt.Fprintf(cmd.ErrOrStderr(), "note: %s is still working; merging what it has committed so far\n", rec.Name)
+		fmt.Fprintf(cmd.ErrOrStderr(), "note: %s is still working; merging what it has done so far\n", rec.Name)
 	}
 	if err := gitx.Merge(rec.Root, rec.Base, rec.Branch, squash); err != nil {
 		var ce *gitx.ConflictError

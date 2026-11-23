@@ -493,3 +493,53 @@ func TestMergeConflictKeepsUnstagedAndUntracked(t *testing.T) {
 		})
 	}
 }
+
+func TestMerged(t *testing.T) {
+	cases := map[string]func(dir, base string){
+		"unmerged":    func(dir, base string) {},
+		"cherry-pick": func(dir, base string) { Merge(dir, base, "sirb/x", false) },
+		"squash":      func(dir, base string) { Merge(dir, base, "sirb/x", true) },
+		"ff":          func(dir, base string) { git(t, dir, "merge", "-q", "--ff-only", "sirb/x") },
+	}
+	for name, merge := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := newRepo(t)
+			base := head(t, dir)
+			wt := agentWorktree(t, dir, base)
+			write(t, wt, "b.txt", "b\n")
+			mustCommit(t, wt, "A1")
+			merge(dir, base)
+			ok, err := Merged(dir, base, "sirb/x")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := name != "unmerged"; ok != want {
+				t.Fatalf("Merged = %v, want %v", ok, want)
+			}
+		})
+	}
+}
+
+func TestMergedNoAgentCommits(t *testing.T) {
+	dir := newRepo(t)
+	write(t, dir, "u.txt", "user work\n") // base is a snapshot commit, not the agent's work
+	base, err := Base(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentWorktree(t, dir, base)
+	if ok, err := Merged(dir, base, "sirb/x"); err != nil || !ok {
+		t.Fatalf("Merged = %v, %v", ok, err)
+	}
+}
+
+func TestDirty(t *testing.T) {
+	dir := newRepo(t)
+	if d, err := Dirty(dir); err != nil || d {
+		t.Fatalf("clean: %v %v", d, err)
+	}
+	write(t, dir, "n.txt", "n\n")
+	if d, err := Dirty(dir); err != nil || !d {
+		t.Fatalf("untracked: %v %v", d, err)
+	}
+}

@@ -75,7 +75,7 @@ func TestRemoveKeepsBranch(t *testing.T) {
 	e := newEnv(t)
 	r := e.start(t, "x")
 	writeFile(t, filepath.Join(r.Worktree, "new.txt"), "hi\n", 0o644)
-	if err := Remove(e.tm, r.ID(), false); err != nil {
+	if err := Remove(e.tm, r.ID(), false, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(r.Worktree); !os.IsNotExist(err) {
@@ -96,7 +96,7 @@ func TestRemoveDeleteBranch(t *testing.T) {
 	gitIdentity(t)
 	e := newEnv(t)
 	r := e.start(t, "x")
-	if err := Remove(e.tm, r.ID(), true); err != nil {
+	if err := Remove(e.tm, r.ID(), true, true); err != nil {
 		t.Fatal(err)
 	}
 	if b := sh(t, e.root, "git", "branch", "--list", "sirb/x"); b != "" {
@@ -172,5 +172,44 @@ func TestResumeDropsDeadOldPane(t *testing.T) {
 	}
 	if got := reload(t, r); !func() bool { q, ok := p[got.PaneID]; return ok && !q.Dead }() {
 		t.Fatal("new pane not alive")
+	}
+}
+
+func TestRemoveKeepsWorktreeWhenCommitFails(t *testing.T) {
+	gitIdentity(t)
+	e := newEnv(t)
+	r := e.start(t, "x")
+	writeFile(t, filepath.Join(r.Worktree, "new.txt"), "hi\n", 0o644)
+	lock := sh(t, r.Worktree, "git", "rev-parse", "--path-format=absolute", "--git-path", "index.lock")
+	writeFile(t, lock, "", 0o644)
+	if err := Remove(e.tm, r.ID(), false, false); err == nil || !strings.Contains(err.Error(), "commit") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(r.Worktree, "new.txt")); err != nil {
+		t.Fatal("worktree (and its uncommitted work) removed")
+	}
+	if _, err := Load(r.ID()); err != nil {
+		t.Fatal("record removed")
+	}
+}
+
+// The watcher finding the pane gone commits the Worktree like Stop does.
+func TestWatcherStoppedCommits(t *testing.T) {
+	gitIdentity(t)
+	e := newEnv(t)
+	r := e.start(t, "x")
+	writeFile(t, filepath.Join(r.Worktree, "new.txt"), "hi\n", 0o644)
+	if err := e.tm.Kill(r.PaneID); err != nil {
+		t.Fatal(err)
+	}
+	var w Watcher
+	if err := w.Observe(e.tm, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := reload(t, r); got.State != Stopped {
+		t.Fatalf("state = %s", got.State)
+	}
+	if msg := sh(t, r.Worktree, "git", "log", "-1", "--format=%s", "sirb/x"); msg != "sirb: x stopped" {
+		t.Fatalf("last commit = %q", msg)
 	}
 }

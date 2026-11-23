@@ -109,7 +109,7 @@ func TestMergeNotesWorkingAgentAndSquash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "note: x is still working; merging what it has committed so far") {
+	if !strings.Contains(out, "note: x is still working; merging what it has done so far") {
 		t.Fatalf("out = %q", out)
 	}
 	if msg := git(t, root, "log", "-1", "--format=%s"); msg != "sirb: sirb/x" {

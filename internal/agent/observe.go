@@ -23,8 +23,8 @@ const doneAfter = 15 * time.Second
 const captureLines = 60
 
 // transition moves r to state to and returns what to do once the record is
-// saved and the lock released: entering done or blocked commits the Worktree,
-// entering blocked notifies. Entering done marks it unseen. A same-state
+// saved and the lock released: entering done, blocked or stopped commits the
+// Worktree, entering blocked notifies. Entering done marks it unseen. A same-state
 // transition does nothing and returns nil. A failed commit is reported by
 // the returned func; the state change stands.
 func transition(r *Record, to State) func() error {
@@ -36,7 +36,7 @@ func transition(r *Record, to State) func() error {
 	if to == Done {
 		r.Seen = false
 	}
-	if to != Done && to != Blocked {
+	if to != Done && to != Blocked && to != Stopped {
 		return nil
 	}
 	id, name, ws, worktree := r.ID(), r.Name, r.Workspace, r.Worktree

@@ -17,6 +17,13 @@ func init() {
 				return err
 			}
 			del, _ := cmd.Flags().GetBool("delete-branch")
+			force, _ := cmd.Flags().GetBool("force")
+			// Refuse before touching the dashboard or the Agent.
+			if del && !force {
+				if err := agent.CheckMerged(rec); err != nil {
+					return err
+				}
+			}
 			tm, err := newTmux()
 			if err != nil {
 				return err
@@ -24,7 +31,7 @@ func init() {
 			if err := dash.Release(tm, rec.PaneID); err != nil {
 				return err
 			}
-			if err := agent.Remove(tm, rec.ID(), del); err != nil {
+			if err := agent.Remove(tm, rec.ID(), del, force); err != nil {
 				return err
 			}
 			human := rec.Name + " removed · branch " + rec.Branch + " kept"
@@ -35,5 +42,6 @@ func init() {
 		},
 	}
 	c.Flags().Bool("delete-branch", false, "also delete the Agent's branch")
+	c.Flags().Bool("force", false, "with --delete-branch: delete it even if its work is not merged")
 	root.AddCommand(c)
 }

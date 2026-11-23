@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/sirbhq/sirb/internal/agent"
 	"github.com/sirbhq/sirb/internal/gitx"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -32,6 +33,9 @@ func init() {
 func runDiff(cmd *cobra.Command, args []string) (paged bool, err error) {
 	rec, err := agentArg(cmd, args)
 	if err != nil {
+		return false, err
+	}
+	if err := agent.Checkpoint(rec); err != nil {
 		return false, err
 	}
 	patch, err := gitx.Diff(rec.Root, rec.Base, rec.Branch)

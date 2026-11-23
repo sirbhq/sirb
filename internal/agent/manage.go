@@ -121,13 +121,58 @@ func Resume(c *tmux.Client, id string) error {
 	return nil
 }
 
+// Checkpoint commits the Agent's Worktree ("sirb: <name> checkpoint"), so its
+// Result Branch holds everything it has done so far. A missing Worktree is
+// not an error: there is nothing left to commit.
+func Checkpoint(rec Record) error {
+	if _, err := os.Stat(rec.Worktree); err != nil {
+		return nil
+	}
+	if _, err := gitx.CommitAll(rec.Worktree, "sirb: "+rec.Name+" checkpoint"); err != nil {
+		return fmt.Errorf("commit %s: %w", rec.ID(), err)
+	}
+	return nil
+}
+
+// CheckMerged returns an error when the Agent's Result Branch holds work that
+// is not in its Root's HEAD yet, uncommitted edits in its Worktree included.
+func CheckMerged(rec Record) error {
+	if _, err := os.Stat(rec.Worktree); err == nil {
+		dirty, err := gitx.Dirty(rec.Worktree)
+		if err != nil {
+			return err
+		}
+		if dirty {
+			return unmergedErr(rec)
+		}
+	}
+	ok, err := gitx.Merged(rec.Root, rec.Base, rec.Branch)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return unmergedErr(rec)
+	}
+	return nil
+}
+
+func unmergedErr(rec Record) error {
+	return fmt.Errorf("%s has unmerged work; merge it first or pass --force", rec.Branch)
+}
+
 // Remove stops the Agent, deletes its Worktree and record. The branch (the
-// Result Branch) is kept unless deleteBranch. A Worktree whose work could not
-// be committed is never removed.
-func Remove(c *tmux.Client, id string, deleteBranch bool) error {
+// Result Branch) is kept unless deleteBranch; deleting a branch whose work is
+// not merged yet needs force. A Worktree whose work could not be committed is
+// never removed.
+func Remove(c *tmux.Client, id string, deleteBranch, force bool) error {
 	rec, err := Load(id)
 	if err != nil {
 		return err
+	}
+	if deleteBranch && !force {
+		if err := CheckMerged(rec); err != nil {
+			return err
+		}
 	}
 	if err := Stop(c, id); err != nil {
 		return err
@@ -136,6 +181,12 @@ func Remove(c *tmux.Client, id string, deleteBranch bool) error {
 		// Stop of an already stopped Agent commits nothing, so commit here.
 		if _, err := gitx.CommitAll(rec.Worktree, "sirb: "+rec.Name+" stopped"); err != nil {
 			return fmt.Errorf("commit %s: %w", id, err)
+		}
+		// The Agent may have written more between the check and Stop.
+		if deleteBranch && !force {
+			if err := CheckMerged(rec); err != nil {
+				return err
+			}
 		}
 		if err := gitx.RemoveWorktree(rec.Root, rec.Worktree); err != nil {
 			return err
