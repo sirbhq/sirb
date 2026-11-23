@@ -2,9 +2,11 @@
 package notify
 
 import (
+	"context"
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 )
 
 // Send shows a desktop notification: osascript on macOS, notify-send on
@@ -17,7 +19,9 @@ func Send(title, body string) error {
 	if _, err := exec.LookPath(name); err != nil {
 		return nil
 	}
-	return exec.Command(name, args...).Run()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, name, args...).Run()
 }
 
 // command returns the program and argv for goos, or "" when there is none.
@@ -27,7 +31,7 @@ func command(goos, title, body string) (string, []string) {
 		script := `display notification "` + escape(body) + `" with title "` + escape(title) + `"`
 		return "osascript", []string{"-e", script}
 	case "linux":
-		return "notify-send", []string{title, body}
+		return "notify-send", []string{"--", title, body}
 	}
 	return "", nil
 }

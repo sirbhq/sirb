@@ -154,3 +154,24 @@ func TestCaptureReturnsAtMostLastLines(t *testing.T) {
 		t.Fatalf("Capture(5) = %q, want %q", got, want)
 	}
 }
+
+func TestPaneState(t *testing.T) {
+	c := newTestClient(t)
+	pane, err := c.NewWindow("agents", "ps", t.TempDir(), []string{"sleep", "30"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alive, err := c.PaneState(pane); !alive || err != nil {
+		t.Fatalf("running pane: %v %v", alive, err)
+	}
+	if err := c.Kill(pane); err != nil {
+		t.Fatal(err)
+	}
+	if alive, err := c.PaneState(pane); alive || err != nil {
+		t.Fatalf("killed pane: %v %v", alive, err)
+	}
+	other := &Client{Socket: c.Socket + "-nope", ConfPath: c.ConfPath}
+	if _, err := other.PaneState(pane); err == nil {
+		t.Fatal("no server must be an error, not a dead pane")
+	}
+}

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"strings"
 	"time"
 
 	"github.com/sirbhq/sirb/internal/agent"
@@ -20,15 +21,25 @@ func init() {
 				return err
 			}
 			var w agent.Watcher
+			logged := map[string]bool{} // errors currently being reported
 			for {
 				// Without a tmux server there is nothing to watch, and this
 				// window is going away with it.
 				if _, err := tm.Run("list-sessions"); err != nil {
 					return nil
 				}
+				// One error line per Agent; log each only when it first
+				// appears, not every second.
+				now := map[string]bool{}
 				if err := w.Observe(tm, time.Now()); err != nil {
-					hookLog("watch: " + err.Error())
+					for _, line := range strings.Split(err.Error(), "\n") {
+						now[line] = true
+						if !logged[line] {
+							hookLog("watch: " + line)
+						}
+					}
 				}
+				logged = now
 				time.Sleep(time.Second)
 			}
 		},

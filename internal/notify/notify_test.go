@@ -15,7 +15,7 @@ func TestCommandDarwinEscapes(t *testing.T) {
 
 func TestCommandLinuxArgv(t *testing.T) {
 	name, args := command("linux", "t", `"b"`)
-	if name != "notify-send" || !reflect.DeepEqual(args, []string{"t", `"b"`}) {
+	if name != "notify-send" || !reflect.DeepEqual(args, []string{"--", "t", `"b"`}) {
 		t.Fatalf("got %s %q", name, args)
 	}
 }

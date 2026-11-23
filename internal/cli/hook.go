@@ -17,8 +17,15 @@ func init() {
 		Short:  "Report an Agent State from an Agent CLI's hook (internal)",
 		Hidden: true,
 		Args:   cobra.ArbitraryArgs,
-		// Agent CLIs run this; it must print nothing and never fail.
+		// Agent CLIs run this; it must print nothing and never fail, so no
+		// flag (or -h) is parsed and panics are swallowed.
+		DisableFlagParsing: true,
 		Run: func(cmd *cobra.Command, args []string) {
+			defer func() {
+				if p := recover(); p != nil {
+					hookLog(fmt.Sprintf("hook: panic: %v", p))
+				}
+			}()
 			if len(args) == 0 {
 				hookLog("hook: no event")
 				return

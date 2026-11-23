@@ -126,6 +126,20 @@ func (c *Client) PaneAlive(paneID string) bool {
 	return err == nil && strings.TrimSpace(out) == "0"
 }
 
+// PaneState is PaneAlive that tells "the pane is gone or dead" (false, nil)
+// from "tmux itself failed" (an error), so a transient failure isn't taken
+// for a dead pane.
+func (c *Client) PaneState(paneID string) (bool, error) {
+	out, err := c.Run("display", "-p", "-t", paneID, "#{pane_dead}")
+	if err != nil {
+		if strings.Contains(err.Error(), "can't find pane") {
+			return false, nil
+		}
+		return false, err
+	}
+	return strings.TrimSpace(out) == "0", nil
+}
+
 // PanePID returns the pid of the pane's process.
 func (c *Client) PanePID(paneID string) (int, error) {
 	out, err := c.Run("display", "-p", "-t", paneID, "#{pane_pid}")

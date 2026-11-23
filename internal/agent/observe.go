@@ -22,49 +22,72 @@ const doneAfter = 15 * time.Second
 // captureLines is how much of the pane the watcher reads.
 const captureLines = 60
 
-// transition moves r to state to. Entering done or blocked commits the
-// Worktree; entering blocked notifies; entering done marks it unseen. A
-// same-state transition does nothing. A failed commit is returned but the
-// state change stands.
-func transition(r *Record, to State) error {
+// transition moves r to state to and returns what to do once the record is
+// saved and the lock released: entering done or blocked commits the Worktree,
+// entering blocked notifies. Entering done marks it unseen. A same-state
+// transition does nothing and returns nil. A failed commit is reported by
+// the returned func; the state change stands.
+func transition(r *Record, to State) func() error {
 	if r.State == to {
 		return nil
 	}
 	r.State = to
 	r.UpdatedAt = time.Now()
-	var err error
-	if to == Done || to == Blocked {
-		if _, cerr := gitx.CommitAll(r.Worktree, fmt.Sprintf("sirb: %s %s", r.Name, to)); cerr != nil {
-			err = fmt.Errorf("commit %s: %w", r.ID(), cerr)
-		}
-	}
-	switch to {
-	case Blocked:
-		// A failed notification is not worth reporting.
-		_ = send(r.Name+" needs you", r.Workspace)
-	case Done:
+	if to == Done {
 		r.Seen = false
 	}
-	return err
+	if to != Done && to != Blocked {
+		return nil
+	}
+	id, name, ws, worktree := r.ID(), r.Name, r.Workspace, r.Worktree
+	return func() error {
+		var err error
+		if _, cerr := gitx.CommitAll(worktree, fmt.Sprintf("sirb: %s %s", name, to)); cerr != nil {
+			err = fmt.Errorf("commit %s: %w", id, cerr)
+		}
+		if to == Blocked {
+			// A failed notification is not worth reporting.
+			_ = send(name+" needs you", ws)
+		}
+		return err
+	}
+}
+
+// update runs fn on the record under the lock, then runs the func fn
+// returns (if any) after the lock is released.
+func update(id string, fn func(*Record) func() error) error {
+	var post func() error
+	if err := Update(id, func(r *Record) { post = fn(r) }); err != nil {
+		return err
+	}
+	if post != nil {
+		return post()
+	}
+	return nil
 }
 
 // Hook applies a hook event from an Agent CLI to the Agent's record. Events:
-// working, blocked, done, subagent-start, subagent-stop.
+// working, blocked, done, subagent-start, subagent-stop. Hooks for a stopped
+// Agent are ignored (and reported).
 func Hook(id, event string) error {
 	switch event {
 	case "working", "blocked", "done", "subagent-start", "subagent-stop":
 	default:
 		return fmt.Errorf("unknown hook event %q", event)
 	}
-	var terr error
-	err := Update(id, func(r *Record) {
+	var ignored bool
+	err := update(id, func(r *Record) func() error {
+		if r.State == Stopped {
+			ignored = true
+			return nil
+		}
 		switch event {
 		case "working":
-			terr = transition(r, Working)
+			return transition(r, Working)
 		case "blocked":
-			terr = transition(r, Blocked)
+			return transition(r, Blocked)
 		case "done":
-			terr = transition(r, Done)
+			return transition(r, Done)
 		case "subagent-start":
 			r.SubAgents++
 		case "subagent-stop":
@@ -72,8 +95,12 @@ func Hook(id, event string) error {
 				r.SubAgents--
 			}
 		}
+		return nil
 	})
-	return errors.Join(err, terr)
+	if err == nil && ignored {
+		return fmt.Errorf("%s is stopped; ignoring hook %s", id, event)
+	}
+	return err
 }
 
 type screenState struct {
@@ -85,6 +112,9 @@ type screenState struct {
 // and when it last changed.
 type Watcher struct {
 	seen map[string]screenState
+	// beforeUpdate, when set, runs between reading the records and writing a
+	// State change. Tests use it to race the watcher.
+	beforeUpdate func(id string)
 }
 
 // Observe does one pass over every record that is not stopped. A dead pane
@@ -119,24 +149,42 @@ func (w *Watcher) Observe(c *tmux.Client, now time.Time) error {
 }
 
 func (w *Watcher) observeOne(c *tmux.Client, r Record, now time.Time) error {
+	// set moves the Agent to a new State, but only if the record is still
+	// as it was when this pass read it; otherwise a hook or a restart won.
 	set := func(to State) error {
-		var terr error
-		err := Update(r.ID(), func(cur *Record) { terr = transition(cur, to) })
-		return errors.Join(err, terr)
+		if w.beforeUpdate != nil {
+			w.beforeUpdate(r.ID())
+		}
+		return update(r.ID(), func(cur *Record) func() error {
+			if cur.State != r.State || cur.PaneID != r.PaneID {
+				return nil
+			}
+			return transition(cur, to)
+		})
 	}
-	if !c.PaneAlive(r.PaneID) {
-		return set(Stopped)
+	wrap := func(err error) error {
+		if err == nil {
+			return nil
+		}
+		return fmt.Errorf("%s: %w", r.ID(), err)
+	}
+	alive, err := c.PaneState(r.PaneID)
+	if err != nil {
+		return wrap(err) // tmux failed; try again next pass
+	}
+	if !alive {
+		return wrap(set(Stopped))
 	}
 	ad, err := adapter.Get(r.CLI)
 	if err != nil {
-		return err
+		return wrap(err)
 	}
 	if ad.HasHooks() {
 		return nil
 	}
 	screen, err := c.Capture(r.PaneID, captureLines)
 	if err != nil {
-		return err
+		return wrap(err)
 	}
 	h := sha256.Sum256([]byte(screen))
 	prev, known := w.seen[r.ID()]
@@ -147,11 +195,11 @@ func (w *Watcher) observeOne(c *tmux.Client, r Record, now time.Time) error {
 	}
 	switch {
 	case ad.Blocked(screen):
-		return set(Blocked)
+		return wrap(set(Blocked))
 	case changed:
-		return set(Working)
+		return wrap(set(Working))
 	case r.State == Working && now.Sub(prev.changed) >= doneAfter:
-		return set(Done)
+		return wrap(set(Done))
 	}
 	return nil
 }

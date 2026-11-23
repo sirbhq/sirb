@@ -5,6 +5,7 @@ package gitx
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ErrNoCommits is returned when the repository has no commit to base a Worktree on.
@@ -27,7 +29,18 @@ func (e *ConflictError) Error() string {
 // run executes git in dir with extra environment and returns raw stdout.
 // Errors include git's stderr.
 func run(dir string, env []string, args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
+	return runTimeout(0, dir, env, args...)
+}
+
+// runTimeout is run with a deadline; 0 means none.
+func runTimeout(timeout time.Duration, dir string, env []string, args ...string) (string, error) {
+	ctx := context.Background()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
 	var stdout, stderr bytes.Buffer
@@ -113,17 +126,22 @@ func RemoveWorktree(root, path string) error {
 	return err
 }
 
-// CommitAll commits everything in the worktree; false when there was nothing to commit.
+// commitTimeout bounds each git call CommitAll makes.
+const commitTimeout = 60 * time.Second
+
+// CommitAll commits everything in the worktree; false when there was nothing
+// to commit. It is a sirb snapshot, not the user's commit: it skips signing
+// and hooks, and each git call is bounded by commitTimeout.
 func CommitAll(worktree, message string) (bool, error) {
-	if _, err := run(worktree, nil, "add", "-A"); err != nil {
+	if _, err := runTimeout(commitTimeout, worktree, nil, "add", "-A"); err != nil {
 		return false, err
 	}
-	if _, err := run(worktree, nil, "diff", "--cached", "--quiet"); err == nil {
+	if _, err := runTimeout(commitTimeout, worktree, nil, "diff", "--cached", "--quiet"); err == nil {
 		return false, nil
 	} else if !isExit1(err) {
 		return false, err
 	}
-	if _, err := run(worktree, nil, "commit", "-m", message); err != nil {
+	if _, err := runTimeout(commitTimeout, worktree, nil, "-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", message); err != nil {
 		return false, err
 	}
 	return true, nil
