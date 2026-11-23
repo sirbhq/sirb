@@ -1,0 +1,38 @@
+// Package cli holds the sirb command tree. Commands register themselves from
+// their own files via func init() { root.AddCommand(...) }.
+package cli
+
+import "github.com/spf13/cobra"
+
+// Version is set via -ldflags at release time.
+var Version = "dev"
+
+var root = &cobra.Command{
+	Use:           "sirb",
+	Short:         "Run many AI coding agents on your laptop",
+	SilenceUsage:  true,
+	SilenceErrors: false,
+}
+
+func init() {
+	root.PersistentFlags().Bool("json", false, "output JSON")
+	root.AddCommand(&cobra.Command{
+		Use:   "version",
+		Short: "Print the sirb version",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return Print(cmd, "sirb "+Version, map[string]string{"version": Version})
+		},
+	})
+}
+
+// Root returns the root command. It resets the --json flag and the output
+// and argument overrides so it is safe to call repeatedly (tests).
+func Root() *cobra.Command {
+	root.PersistentFlags().Set("json", "false")
+	root.PersistentFlags().Lookup("json").Changed = false
+	root.SetOut(nil)
+	root.SetErr(nil)
+	root.SetArgs(nil)
+	return root
+}
