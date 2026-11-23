@@ -145,12 +145,13 @@ func Start(o StartOpts) (rec Record, err error) {
 	if err != nil {
 		return rec, err
 	}
+	// From here the window exists too; a failure must close it.
 	if err = o.Tmux.TagPane(pane, rec.ID()); err != nil {
-		return rec, err
+		return rec, errors.Join(err, o.Tmux.Kill(pane))
 	}
 	rec.PaneID = pane
 	if err = Update(rec.ID(), func(r *Record) { r.PaneID = pane }); err != nil {
-		return rec, err
+		return rec, errors.Join(err, o.Tmux.Kill(pane))
 	}
 	return rec, nil
 }

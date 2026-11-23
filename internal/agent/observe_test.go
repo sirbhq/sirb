@@ -394,3 +394,19 @@ func TestLoginEnvWarnsWhenKeychainUnavailable(t *testing.T) {
 		t.Fatalf("env = %v, stderr = %q", got, stderr.String())
 	}
 }
+
+func TestObserveSkipsAgentWithoutPane(t *testing.T) {
+	e := newEnv(t)
+	r := Record{Workspace: "ws", Name: "new", CLI: "claude", Root: e.root, Worktree: e.root,
+		State: Working, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	if err := Save(r); err != nil {
+		t.Fatal(err)
+	}
+	var w Watcher
+	if err := w.Observe(e.tm, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := stateOf(t, r.ID()); got != Working {
+		t.Fatalf("state = %s", got)
+	}
+}

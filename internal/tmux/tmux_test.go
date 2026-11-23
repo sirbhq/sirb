@@ -85,7 +85,7 @@ func TestWindowLifecycle(t *testing.T) {
 		s, _ := c.Capture(pane, 50)
 		return strings.Contains(s, "hello bar")
 	})
-	if !c.PaneAlive(pane) {
+	if !paneAlive(c, pane) {
 		t.Fatal("pane should be alive")
 	}
 	if pid, err := c.PanePID(pane); err != nil || pid <= 0 {
@@ -94,7 +94,7 @@ func TestWindowLifecycle(t *testing.T) {
 	if err := c.Kill(pane); err != nil {
 		t.Fatal(err)
 	}
-	if c.PaneAlive(pane) {
+	if paneAlive(c, pane) {
 		t.Fatal("pane should be gone")
 	}
 }
@@ -105,7 +105,7 @@ func TestDeadPaneNotAlive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "pane death", func() bool { return !c.PaneAlive(pane) })
+	waitFor(t, "pane death", func() bool { return !paneAlive(c, pane) })
 	if out, err := c.Run("display", "-p", "-t", pane, "#{pane_id}"); err != nil || strings.TrimSpace(out) != pane {
 		t.Fatalf("pane should remain: %q %v", out, err)
 	}
@@ -201,4 +201,11 @@ func TestPanesServerAbsent(t *testing.T) {
 	if p, err := other.Panes(); err != nil || len(p) != 0 {
 		t.Fatalf("never-started socket: %v %v", p, err)
 	}
+}
+
+// paneAlive reports whether the pane exists and its command is running.
+func paneAlive(c *Client, pane string) bool {
+	p, err := c.Panes()
+	info, ok := p[pane]
+	return err == nil && ok && !info.Dead
 }

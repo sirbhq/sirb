@@ -120,12 +120,6 @@ func (c *Client) NewWindow(session, name, dir string, cmd []string, env map[stri
 	return strings.TrimSpace(out), nil
 }
 
-// PaneAlive is false when the pane is gone or its command has exited.
-func (c *Client) PaneAlive(paneID string) bool {
-	out, err := c.Run("display", "-p", "-t", paneID, "#{pane_dead}")
-	return err == nil && strings.TrimSpace(out) == "0"
-}
-
 // PaneInfo is what Panes reports about one pane.
 type PaneInfo struct {
 	Dead  bool

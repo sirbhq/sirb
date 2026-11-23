@@ -135,7 +135,9 @@ func TestStartEndToEnd(t *testing.T) {
 	if b := sh(t, r.Worktree, "git", "rev-parse", "--abbrev-ref", "HEAD"); b != "sirb/fix-the-login" {
 		t.Fatalf("branch = %s", b)
 	}
-	if !e.tm.PaneAlive(r.PaneID) {
+	if panes, err := e.tm.Panes(); err != nil {
+		t.Fatal(err)
+	} else if p, ok := panes[r.PaneID]; !ok || p.Dead {
 		t.Fatal("pane not alive")
 	}
 	out := e.waitCapture(t, r, "TOKENLEN")
