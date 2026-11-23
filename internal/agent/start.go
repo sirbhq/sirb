@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -51,7 +52,7 @@ func SirbBinary() (string, error) {
 }
 
 // Start creates the Agent's Worktree and record and opens its tmux window.
-func Start(o StartOpts) (Record, error) {
+func Start(o StartOpts) (rec Record, err error) {
 	note := o.Note
 	if note == nil {
 		note = func(string) {}
@@ -107,7 +108,7 @@ func Start(o StartOpts) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
-	rec := Record{
+	rec = Record{
 		Workspace: ws.Name, Name: name, CLI: o.CLI, Task: o.Task, Machine: "laptop",
 		Root: ws.Root, Worktree: config.WorktreeDir(ws.Name, name), Branch: "sirb/" + name,
 		Base: base, State: Working, CreatedAt: time.Now(), UpdatedAt: time.Now(),
@@ -123,8 +124,15 @@ func Start(o StartOpts) (Record, error) {
 	if len(cfg.Permissions.Allow) > 0 && !ad.CanPreApprove() {
 		note("note: " + ad.Name() + " can't pre-approve commands; it will ask for each one")
 	}
-	if err := Save(rec); err != nil {
-		return Record{}, err
+	// From here on any failure undoes the Worktree, its branch and the record.
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, rollback(rec))
+			rec = Record{}
+		}
+	}()
+	if err = Save(rec); err != nil {
+		return rec, err
 	}
 
 	tenv := map[string]string{"SIRB_AGENT": rec.ID(), "SIRB_BIN": sirb}
@@ -135,15 +143,65 @@ func Start(o StartOpts) (Record, error) {
 	}
 	pane, err := o.Tmux.NewWindow("agents", rec.ID(), rec.Worktree, []string{sirb, "exec-agent", rec.ID()}, tenv)
 	if err != nil {
-		Delete(rec.ID())
-		gitx.RemoveWorktree(ws.Root, rec.Worktree)
-		return Record{}, err
+		return rec, err
 	}
 	rec.PaneID = pane
-	if err := Update(rec.ID(), func(r *Record) { r.PaneID = pane }); err != nil {
-		return Record{}, err
+	if err = Update(rec.ID(), func(r *Record) { r.PaneID = pane }); err != nil {
+		return rec, err
 	}
 	return rec, nil
+}
+
+// rollback undoes a Start that failed after AddWorktree. The branch was
+// created moments ago for a name just confirmed free, so -D is safe.
+func rollback(rec Record) error {
+	var errs []error
+	if err := os.Remove(config.RecordPath(rec.Workspace, rec.Name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		errs = append(errs, err)
+	}
+	if err := os.RemoveAll(config.AgentDir(rec.Workspace, rec.Name)); err != nil {
+		errs = append(errs, err)
+	}
+	if err := gitx.RemoveWorktree(rec.Root, rec.Worktree); err != nil {
+		errs = append(errs, err)
+	}
+	if out, err := exec.Command("git", "-C", rec.Root, "branch", "-D", rec.Branch).CombinedOutput(); err != nil {
+		errs = append(errs, fmt.Errorf("git branch -D %s: %w: %s", rec.Branch, err, strings.TrimSpace(string(out))))
+	}
+	return errors.Join(errs...)
+}
+
+// mergeEnv returns base with the keys of extra replaced (not duplicated),
+// extra appended in sorted order.
+func mergeEnv(base []string, extra map[string]string) []string {
+	out := make([]string, 0, len(base)+len(extra))
+	for _, kv := range base {
+		k, _, _ := strings.Cut(kv, "=")
+		if _, dup := extra[k]; !dup {
+			out = append(out, kv)
+		}
+	}
+	keys := make([]string, 0, len(extra))
+	for k := range extra {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		out = append(out, k+"="+extra[k])
+	}
+	return out
+}
+
+// setupFailure describes a failed setup command and the exit code to use.
+func setupFailure(err error) (msg string, code int) {
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		return "setup failed (exit 1)", 1
+	}
+	if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return fmt.Sprintf("setup failed (signal %s)", ws.Signal()), 128 + int(ws.Signal())
+	}
+	return fmt.Sprintf("setup failed (exit %d)", ee.ExitCode()), ee.ExitCode()
 }
 
 // copyExtra copies one extra_files path from root into the Worktree.
@@ -208,29 +266,26 @@ func Exec(id string) error {
 	if err != nil {
 		return err
 	}
-	env := os.Environ()
+	extra := map[string]string{}
 	for k, v := range penv {
-		env = append(env, k+"="+v)
+		extra[k] = v
 	}
 	// No saved login: run with the user's own environment; the CLI may
 	// already be logged in on this laptop.
 	if name, secret, ok, err := logins.Get(rec.CLI); err != nil {
 		return err
 	} else if ok && name != "" {
-		env = append(env, name+"="+secret)
+		extra[name] = secret
 	}
+	env := mergeEnv(os.Environ(), extra)
 
 	if cfg.Setup != "" {
 		c := exec.Command("sh", "-c", cfg.Setup)
 		c.Dir = rec.Worktree
 		c.Stdout, c.Stderr, c.Stdin = os.Stdout, os.Stderr, os.Stdin
 		if err := c.Run(); err != nil {
-			code := 1
-			var ee *exec.ExitError
-			if errors.As(err, &ee) {
-				code = ee.ExitCode()
-			}
-			fmt.Printf("setup failed (exit %d); fix .sirb.toml and run: sirb resume %s\n", code, rec.ID())
+			msg, code := setupFailure(err)
+			fmt.Printf("%s; fix .sirb.toml and run: sirb resume %s\n", msg, rec.ID())
 			os.Exit(code)
 		}
 	}

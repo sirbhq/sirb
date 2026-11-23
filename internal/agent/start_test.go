@@ -13,6 +13,7 @@ import (
 	"github.com/sirbhq/sirb/internal/config"
 	"github.com/sirbhq/sirb/internal/logins"
 	"github.com/sirbhq/sirb/internal/tmux"
+	"github.com/sirbhq/sirb/internal/workspace"
 )
 
 var sirbBin string
@@ -60,16 +61,20 @@ func newEnv(t *testing.T) *env {
 	t.Setenv("SIRB_KEYCHAIN_SERVICE", "sirb-test-"+suffix)
 
 	bin := filepath.Join(tmp, "bin")
-	os.MkdirAll(bin, 0o755)
-	fake := "#!/bin/sh\necho \"ARGV: $0 $*\"\necho \"TOKENLEN: ${#CLAUDE_CODE_OAUTH_TOKEN}\"\nsleep 60\n"
-	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(fake), 0o755); err != nil {
+	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	fake := "#!/bin/sh\necho \"ARGV: $0 $*\"\necho \"TOKENLEN: ${#CLAUDE_CODE_OAUTH_TOKEN}\"\nsleep 60\n"
+	writeFile(t, filepath.Join(bin, "claude"), fake, 0o755)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	root, _ := filepath.EvalSymlinks(filepath.Join(tmp, "repo"))
-	os.MkdirAll(filepath.Join(tmp, "repo"), 0o755)
-	root, _ = filepath.EvalSymlinks(filepath.Join(tmp, "repo"))
+	if err := os.MkdirAll(filepath.Join(tmp, "repo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root, err := filepath.EvalSymlinks(filepath.Join(tmp, "repo"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	sh(t, root, "git", "init", "-q", "-b", "main")
 	sh(t, root, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init")
 
@@ -115,7 +120,6 @@ func setLogin(t *testing.T, secret string) {
 
 func TestStartEndToEnd(t *testing.T) {
 	e := newEnv(t)
-	setLogin(t, "s3cr3t-token")
 	r := e.start(t, "fix the login")
 
 	if r.Name != "fix-the-login" || r.Branch != "sirb/fix-the-login" || r.State != Working || r.Machine != "laptop" {
@@ -138,8 +142,56 @@ func TestStartEndToEnd(t *testing.T) {
 	if !strings.Contains(out, "--settings") || !strings.Contains(out, "fix the login") {
 		t.Fatalf("argv missing --settings or task:\n%s", out)
 	}
-	if !strings.Contains(out, "TOKENLEN: 12") {
+}
+
+func TestLoginReachesCLI(t *testing.T) {
+	e := newEnv(t)
+	setLogin(t, "s3cr3t-token")
+	r := e.start(t, "fix the login")
+	if out := e.waitCapture(t, r, "TOKENLEN"); !strings.Contains(out, "TOKENLEN: 12") {
 		t.Fatalf("login not in the CLI's env:\n%s", out)
+	}
+}
+
+func TestStartRollsBackWhenWindowFails(t *testing.T) {
+	e := newEnv(t)
+	e.tm.Run("kill-server")
+	_, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "fix the login", Tmux: e.tm, SirbPath: sirbBin})
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	ws, _ := workspace.Detect(e.root)
+	if _, serr := os.Stat(config.RecordPath(ws.Name, "fix-the-login")); !os.IsNotExist(serr) {
+		t.Error("record left behind")
+	}
+	if _, serr := os.Stat(config.WorktreeDir(ws.Name, "fix-the-login")); !os.IsNotExist(serr) {
+		t.Error("worktree left behind")
+	}
+	if b := sh(t, e.root, "git", "branch", "--list", "sirb/*"); b != "" {
+		t.Errorf("branch left behind: %s", b)
+	}
+	if wt := sh(t, e.root, "git", "worktree", "list"); strings.Count(wt, "\n") != 0 {
+		t.Errorf("worktree still registered:\n%s", wt)
+	}
+}
+
+func TestMergeEnvNoDuplicates(t *testing.T) {
+	got := mergeEnv([]string{"A=1", "B=2", "C=3"}, map[string]string{"B": "x", "D": "y"})
+	want := []string{"A=1", "C=3", "B=x", "D=y"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestSetupFailureSignal(t *testing.T) {
+	err := exec.Command("sh", "-c", "kill -9 $$").Run()
+	msg, code := setupFailure(err)
+	if msg != "setup failed (signal killed)" || code != 137 {
+		t.Fatalf("got %q, %d", msg, code)
+	}
+	msg, code = setupFailure(exec.Command("sh", "-c", "exit 3").Run())
+	if msg != "setup failed (exit 3)" || code != 3 {
+		t.Fatalf("got %q, %d", msg, code)
 	}
 }
 
@@ -163,6 +215,15 @@ func TestSecretsNotInRecordOrArgs(t *testing.T) {
 		}
 		return nil
 	})
+	for _, args := range [][]string{{"show-environment", "-g"}, {"show-environment", "-t", "agents"}} {
+		env, err := e.tm.Run(args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(env, secret) {
+			t.Errorf("secret in tmux %v", args)
+		}
+	}
 	pid, err := e.tm.PanePID(r.PaneID)
 	if err != nil {
 		t.Fatal(err)
@@ -201,8 +262,8 @@ func TestStartNameTakenByBranch(t *testing.T) {
 
 func TestExtraFilesCopied(t *testing.T) {
 	e := newEnv(t)
-	os.WriteFile(filepath.Join(e.root, ".env.local"), []byte("A=1\n"), 0o600)
-	os.WriteFile(filepath.Join(e.root, ".sirb.toml"), []byte("[sync]\nextra_files = [\".env.local\", \"missing.txt\"]\n"), 0o644)
+	writeFile(t, filepath.Join(e.root, ".env.local"), "A=1\n", 0o600)
+	writeFile(t, filepath.Join(e.root, ".sirb.toml"), "[sync]\nextra_files = [\".env.local\", \"missing.txt\"]\n", 0o644)
 	var notes []string
 	r, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "t", Tmux: e.tm, SirbPath: sirbBin, Note: func(s string) { notes = append(notes, s) }})
 	if err != nil {
@@ -219,7 +280,7 @@ func TestExtraFilesCopied(t *testing.T) {
 
 func TestSetupFailureMessage(t *testing.T) {
 	e := newEnv(t)
-	os.WriteFile(filepath.Join(e.root, ".sirb.toml"), []byte("setup = \"exit 3\"\n"), 0o644)
+	writeFile(t, filepath.Join(e.root, ".sirb.toml"), "setup = \"exit 3\"\n", 0o644)
 	r := e.start(t, "fix the login")
 	e.waitCapture(t, r, "setup failed (exit 3)")
 }
@@ -227,7 +288,9 @@ func TestSetupFailureMessage(t *testing.T) {
 func TestStartErrors(t *testing.T) {
 	e := newEnv(t)
 	only := t.TempDir() // PATH holding git but no claude
-	os.Symlink(mustLook(t, "git"), filepath.Join(only, "git"))
+	if err := os.Symlink(mustLook(t, "git"), filepath.Join(only, "git")); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PATH", only)
 	_, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "t", Tmux: e.tm, SirbPath: sirbBin})
 	if err == nil || err.Error() != "claude is not installed or not on PATH" {
@@ -237,9 +300,9 @@ func TestStartErrors(t *testing.T) {
 
 func TestPreApproveNote(t *testing.T) {
 	e := newEnv(t)
-	os.WriteFile(filepath.Join(e.root, ".sirb.toml"), []byte("[permissions]\nallow = [\"go test\"]\n"), 0o644)
+	writeFile(t, filepath.Join(e.root, ".sirb.toml"), "[permissions]\nallow = [\"go test\"]\n", 0o644)
 	bin := filepath.Dir(mustLook(t, "claude"))
-	os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\nsleep 60\n"), 0o755)
+	writeFile(t, filepath.Join(bin, "codex"), "#!/bin/sh\nsleep 60\n", 0o755)
 	var notes []string
 	_, err := Start(StartOpts{Dir: e.root, CLI: "codex", Task: "t", Tmux: e.tm, SirbPath: sirbBin, Note: func(s string) { notes = append(notes, s) }})
 	if err != nil {
@@ -258,4 +321,11 @@ func mustLook(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	return p
+}
+
+func writeFile(t *testing.T, path, content string, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		t.Fatal(err)
+	}
 }
