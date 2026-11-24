@@ -220,7 +220,8 @@ func TestRightClickReachesMouseApp(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	b, err := tm.Run("list-keys", "-T", "root", "MouseDown3Pane")
-	if err != nil || !strings.Contains(b, "mouse_any_flag") || !strings.Contains(b, "send-keys -M") {
+	// Always passed on to the pane, never tmux's own menu.
+	if err != nil || !strings.Contains(b, "send-keys -M") || strings.Contains(b, "display-menu") {
 		t.Fatalf("MouseDown3Pane = %q (%v)", b, err)
 	}
 }
