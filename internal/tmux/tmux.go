@@ -212,10 +212,11 @@ func (c *Client) Panes() (map[string]PaneInfo, error) {
 }
 
 // serverAbsent reports whether err says there is no tmux server on the
-// socket: not started, gone, or its socket file missing.
+// socket: not started, gone, shutting down, or its socket file missing.
 func serverAbsent(err error) bool {
 	m := err.Error()
 	return strings.Contains(m, "no server running") ||
+		strings.Contains(m, "server exited unexpectedly") ||
 		strings.Contains(m, "error connecting to") ||
 		strings.Contains(m, "No such file or directory")
 }
