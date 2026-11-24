@@ -4,12 +4,14 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"github.com/sirbhq/sirb/internal/adapter"
 	"github.com/sirbhq/sirb/internal/gitx"
 	"github.com/sirbhq/sirb/internal/notify"
 	"github.com/sirbhq/sirb/internal/tmux"
+	"github.com/sirbhq/sirb/internal/usage"
 )
 
 // send shows a desktop notification. Tests replace it.
@@ -154,18 +156,22 @@ func (w *Watcher) Observe(c *tmux.Client, now time.Time) error {
 }
 
 func (w *Watcher) observeOne(c *tmux.Client, panes map[string]tmux.PaneInfo, r Record, now time.Time) error {
-	// set moves the Agent to a new State, but only if the record is still
-	// as it was when this pass read it; otherwise a hook or a restart won.
-	set := func(to State) error {
+	// change applies fn, but only if the record is still as it was when
+	// this pass read it; otherwise a hook or a restart won.
+	change := func(fn func(*Record) func() error) error {
 		if w.beforeUpdate != nil {
 			w.beforeUpdate(r.ID())
 		}
 		return update(r.ID(), func(cur *Record) func() error {
-			if cur.State != r.State || cur.PaneID != r.PaneID {
+			if cur.State != r.State || cur.PaneID != r.PaneID || cur.Detected != r.Detected {
 				return nil
 			}
-			return transition(cur, to)
+			return fn(cur)
 		})
+	}
+	// set moves the Agent to a new State.
+	set := func(to State) error {
+		return change(func(cur *Record) func() error { return transition(cur, to) })
 	}
 	wrap := func(err error) error {
 		if err == nil {
@@ -178,11 +184,34 @@ func (w *Watcher) observeOne(c *tmux.Client, panes map[string]tmux.PaneInfo, r R
 	if p, ok := panes[r.PaneID]; !ok || p.Dead || p.Agent != r.ID() {
 		return wrap(set(Stopped))
 	}
-	ad, err := adapter.Get(r.CLI)
+	cli := r.CLI
+	if r.CLI == Shell {
+		found, err := w.detect(c, r)
+		if err != nil {
+			return wrap(err)
+		}
+		if found != r.Detected {
+			if err := wrap(w.redetect(r, found, change)); err != nil || found == "" {
+				return err
+			}
+			// Read back what was written: the screen rules below must
+			// compare against the record as it is now.
+			if r, err = Load(r.ID()); err != nil || r.Detected != found {
+				return wrap(err)
+			}
+		}
+		if r.Detected == "" {
+			return nil // a plain shell: nothing to watch
+		}
+		cli = r.Detected
+	}
+	ad, err := adapter.Get(cli)
 	if err != nil {
 		return wrap(err)
 	}
-	if ad.HasHooks() {
+	// A hand-started Agent CLI in a shell tab has no sirb hooks: the
+	// screen decides, whatever the CLI supports.
+	if ad.HasHooks() && r.CLI != Shell {
 		return nil
 	}
 	screen, err := c.Capture(r.PaneID, captureLines)
@@ -205,4 +234,61 @@ func (w *Watcher) observeOne(c *tmux.Client, panes map[string]tmux.PaneInfo, r R
 		return wrap(set(Done))
 	}
 	return nil
+}
+
+// procs lists a pane's process tree. Tests replace it.
+var procs = usage.Procs
+
+// detectOrder is the Agent CLIs a shell tab watches for, first match wins.
+var detectOrder = []string{"claude", "codex", "gemini", "opencode"}
+
+// detectCLI returns the Agent CLI running among ps, or "". A process counts
+// when its executable name, argv[0] or argv[1] (a script's interpreter
+// runs it: `node …/gemini`, `sh …/claude`) has the CLI's base name.
+func detectCLI(ps []usage.Proc) string {
+	for _, cli := range detectOrder {
+		for _, p := range ps {
+			names := []string{p.Name}
+			for i := 0; i < len(p.Args) && i < 2; i++ {
+				names = append(names, p.Args[i])
+			}
+			for _, n := range names {
+				if n != "" && filepath.Base(n) == cli {
+					return cli
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// detect returns the Agent CLI running in shell tab r's pane, or "".
+func (w *Watcher) detect(c *tmux.Client, r Record) (string, error) {
+	pid, err := c.PanePID(r.PaneID)
+	if err != nil {
+		return "", err
+	}
+	ps, err := procs(pid)
+	if err != nil {
+		return "", err
+	}
+	return detectCLI(ps), nil
+}
+
+// redetect records that shell tab r now runs found ("" when the Agent CLI
+// exited). A new Agent CLI starts working; one that exited leaves the tab
+// idle with its Worktree checkpointed. The screen is watched afresh.
+func (w *Watcher) redetect(r Record, found string, change func(func(*Record) func() error) error) error {
+	delete(w.seen, r.ID())
+	return change(func(cur *Record) func() error {
+		cur.Detected = found
+		cur.UpdatedAt = time.Now()
+		if found != "" {
+			cur.State = Working
+			return nil
+		}
+		cur.State = Idle
+		done := *cur
+		return func() error { return Checkpoint(done) }
+	})
 }

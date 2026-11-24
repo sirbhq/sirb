@@ -14,6 +14,7 @@ type Row struct {
 	Agent     string  `json:"agent"`
 	Workspace string  `json:"workspace"`
 	CLI       string  `json:"cli"`
+	Detected  string  `json:"detected,omitempty"` // a shell tab's running Agent CLI
 	Machine   string  `json:"machine"`
 	State     string  `json:"state"`
 	CPU       float64 `json:"cpu"`  // percent of one core
@@ -46,7 +47,7 @@ func NewProbe(tm *tmux.Client) Probe {
 // than failing the row.
 func (p Probe) BuildRow(r Record) Row {
 	row := Row{
-		ID: r.ID(), Agent: r.Name, Workspace: r.Workspace, CLI: r.CLI, Machine: r.Machine,
+		ID: r.ID(), Agent: r.Name, Workspace: r.Workspace, CLI: r.CLI, Detected: r.Detected, Machine: r.Machine,
 		State: string(r.State), Sub: r.SubAgents, Branch: r.Branch,
 	}
 	if ad, err := adapter.Get(r.CLI); err == nil {

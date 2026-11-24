@@ -109,12 +109,7 @@ type diskEntry struct {
 func Agent(pid int, worktree string) (AgentUsage, error) {
 	var u AgentUsage
 	if pid > 0 {
-		root, err := process.NewProcess(int32(pid))
-		if err != nil {
-			return u, err
-		}
-		var walk func(p *process.Process)
-		walk = func(p *process.Process) {
+		err := walkTree(pid, func(p *process.Process) {
 			u.Procs++
 			if c, err := p.CPUPercent(); err == nil {
 				u.CPUPct += c
@@ -122,18 +117,53 @@ func Agent(pid int, worktree string) (AgentUsage, error) {
 			if mi, err := p.MemoryInfo(); err == nil && mi != nil {
 				u.MemMB += int(mi.RSS >> 20)
 			}
-			kids, _ := p.Children()
-			for _, k := range kids {
-				walk(k)
-			}
+		})
+		if err != nil {
+			return u, err
 		}
-		walk(root)
 		if u.MemMB == 0 && u.Procs > 0 {
 			u.MemMB = 1 // RSS under 1 MB still means running
 		}
 	}
 	u.DiskMB = diskMB(worktree)
 	return u, nil
+}
+
+// walkTree calls fn on the process pid and every process below it.
+func walkTree(pid int, fn func(*process.Process)) error {
+	root, err := process.NewProcess(int32(pid))
+	if err != nil {
+		return err
+	}
+	var walk func(p *process.Process)
+	walk = func(p *process.Process) {
+		fn(p)
+		kids, _ := p.Children()
+		for _, k := range kids {
+			walk(k)
+		}
+	}
+	walk(root)
+	return nil
+}
+
+// Proc is one process: its executable name and its argv.
+type Proc struct {
+	Name string
+	Args []string
+}
+
+// Procs lists the process pid and every process below it, parents first. A
+// process that exits while being read is listed with what could be read.
+func Procs(pid int) ([]Proc, error) {
+	var out []Proc
+	err := walkTree(pid, func(p *process.Process) {
+		var pr Proc
+		pr.Name, _ = p.Name()
+		pr.Args, _ = p.CmdlineSlice()
+		out = append(out, pr)
+	})
+	return out, err
 }
 
 func diskMB(path string) int {

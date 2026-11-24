@@ -29,11 +29,18 @@ const (
 	Lost    State = "lost"
 )
 
+// Shell is Record.CLI of a shell tab: a plain shell in its own Worktree where
+// the user starts an Agent CLI by hand.
+const Shell = "shell"
+
 // Record is what sirb knows about one Agent.
 type Record struct {
-	Workspace string    `json:"workspace"`
-	Name      string    `json:"name"`
-	CLI       string    `json:"cli"`
+	Workspace string `json:"workspace"`
+	Name      string `json:"name"`
+	CLI       string `json:"cli"` // an Agent CLI, or Shell for a shell tab
+	// Detected is the Agent CLI running in a shell tab's pane right now, ""
+	// when none. Always "" for other Agents.
+	Detected  string    `json:"detected,omitempty"`
 	Task      string    `json:"task"`
 	Machine   string    `json:"machine"`
 	Root      string    `json:"root"`

@@ -67,7 +67,25 @@ func SirbBinary() (string, error) {
 }
 
 // Start creates the Agent's Worktree and record and opens its tmux window.
-func Start(o StartOpts) (rec Record, err error) {
+func Start(o StartOpts) (Record, error) {
+	if o.CLI == Shell {
+		return Record{}, errors.New("use StartShell for a shell tab")
+	}
+	return start(o)
+}
+
+// StartShell opens a shell tab: a plain login shell in a new Worktree of the
+// Workspace (Result Branch sirb/<name>, name shell, shell-2, ... unless
+// o.Name), state idle. o.CLI and o.Task are ignored. The watcher detects an
+// Agent CLI the user starts in it.
+func StartShell(o StartOpts) (Record, error) {
+	o.CLI, o.Task = Shell, ""
+	return start(o)
+}
+
+// start is Start and StartShell: a shell tab skips the adapter checks, is
+// named after "shell" and starts idle.
+func start(o StartOpts) (rec Record, err error) {
 	note := o.Note
 	if note == nil {
 		note = func(string) {}
@@ -80,12 +98,15 @@ func Start(o StartOpts) (rec Record, err error) {
 	if err != nil {
 		return Record{}, err
 	}
-	ad, err := adapter.Get(o.CLI)
-	if err != nil {
-		return Record{}, err
-	}
-	if _, err := exec.LookPath(ad.Binary()); err != nil {
-		return Record{}, fmt.Errorf("%s is not installed or not on PATH", ad.Binary())
+	shell := o.CLI == Shell
+	var ad adapter.Adapter
+	if !shell {
+		if ad, err = adapter.Get(o.CLI); err != nil {
+			return Record{}, err
+		}
+		if _, err := exec.LookPath(ad.Binary()); err != nil {
+			return Record{}, fmt.Errorf("%s is not installed or not on PATH", ad.Binary())
+		}
 	}
 	if !o.Force {
 		full, why, err := localFull()
@@ -115,7 +136,11 @@ func Start(o StartOpts) (rec Record, err error) {
 	}
 	name := o.Name
 	if name == "" {
-		name = workspace.UniqueName(workspace.Slug(o.Task, 3), taken)
+		base := workspace.Slug(o.Task, 3)
+		if shell {
+			base = Shell
+		}
+		name = workspace.UniqueName(base, taken)
 	} else {
 		if !nameRe.MatchString(name) {
 			return Record{}, fmt.Errorf("bad name %q: use lowercase letters, digits and hyphens", name)
@@ -134,6 +159,9 @@ func Start(o StartOpts) (rec Record, err error) {
 		Root: ws.Root, Worktree: config.WorktreeDir(ws.Name, name), Branch: "sirb/" + name,
 		Base: base, State: Working, CreatedAt: time.Now(), UpdatedAt: time.Now(),
 	}
+	if shell {
+		rec.State = Idle
+	}
 	if err := gitx.AddWorktree(ws.Root, rec.Worktree, rec.Branch, base); err != nil {
 		return Record{}, err
 	}
@@ -142,7 +170,7 @@ func Start(o StartOpts) (rec Record, err error) {
 			note("warning: not copying " + f + ": " + err.Error())
 		}
 	}
-	if len(cfg.Permissions.Allow) > 0 && !ad.CanPreApprove() {
+	if !shell && len(cfg.Permissions.Allow) > 0 && !ad.CanPreApprove() {
 		note("note: " + ad.Name() + " can't pre-approve commands; it will ask for each one")
 	}
 	// From here on any failure undoes the Worktree, its branch and the record.
@@ -165,8 +193,8 @@ func Start(o StartOpts) (rec Record, err error) {
 }
 
 // openWindow opens rec's tmux window exactly as Start and Resume both need
-// it: env for the Agent and its hooks, `sirb exec-agent` as the command, the
-// pane tagged with the Agent. extraEnv adds to the env (Resume adds
+// it: env for the Agent and its hooks, `sirb exec-agent` (`sirb exec-shell`
+// for a shell tab) as the command, the pane tagged with the Agent. extraEnv adds to the env (Resume adds
 // SIRB_RESUME=1). The new PaneID is saved together with apply's change to the
 // record. A failure after the window exists closes it again.
 func openWindow(c *tmux.Client, rec Record, sirb string, extraEnv map[string]string, apply func(*Record)) (string, error) {
@@ -179,7 +207,11 @@ func openWindow(c *tmux.Client, rec Record, sirb string, extraEnv map[string]str
 	for k, v := range extraEnv {
 		tenv[k] = v
 	}
-	pane, err := c.NewWindow("agents", rec.ID(), rec.Worktree, []string{sirb, "exec-agent", rec.ID()}, tenv)
+	verb := "exec-agent"
+	if rec.CLI == Shell {
+		verb = "exec-shell"
+	}
+	pane, err := c.NewWindow("agents", rec.ID(), rec.Worktree, []string{sirb, verb, rec.ID()}, tenv)
 	if err != nil {
 		return "", err
 	}
@@ -338,17 +370,7 @@ func Exec(id string) error {
 		extra[k] = v
 	}
 	env := mergeEnv(os.Environ(), extra)
-
-	if cfg.Setup != "" {
-		c := exec.Command("sh", "-c", cfg.Setup)
-		c.Dir = rec.Worktree
-		c.Stdout, c.Stderr, c.Stdin = os.Stdout, os.Stderr, os.Stdin
-		if err := c.Run(); err != nil {
-			msg, code := setupFailure(err)
-			fmt.Printf("%s; fix .sirb.toml and run: sirb resume %s\n", msg, rec.ID())
-			os.Exit(code)
-		}
-	}
+	runSetup(cfg, rec)
 
 	argv := ad.Command(rec.Task, os.Getenv("SIRB_RESUME") == "1", pargs)
 	bin, err := exec.LookPath(argv[0])
@@ -359,4 +381,47 @@ func Exec(id string) error {
 		return err
 	}
 	return syscall.Exec(bin, argv, env)
+}
+
+// runSetup runs the Workspace's setup command in the Worktree, if it has
+// one. On failure it prints the fix and exits with the setup's exit code.
+func runSetup(cfg config.Workspace, rec Record) {
+	if cfg.Setup == "" {
+		return
+	}
+	c := exec.Command("sh", "-c", cfg.Setup)
+	c.Dir = rec.Worktree
+	c.Stdout, c.Stderr, c.Stdin = os.Stdout, os.Stderr, os.Stdin
+	if err := c.Run(); err != nil {
+		msg, code := setupFailure(err)
+		fmt.Printf("%s; fix .sirb.toml and run: sirb resume %s\n", msg, rec.ID())
+		os.Exit(code)
+	}
+}
+
+// ExecShell runs the Workspace's setup, then replaces this process with the
+// user's login shell ($SHELL, else /bin/sh) in the shell tab's Worktree. It
+// runs inside the shell tab's tmux pane.
+func ExecShell(id string) error {
+	rec, err := Load(id)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.LoadWorkspace(rec.Root)
+	if err != nil {
+		return err
+	}
+	runSetup(cfg, rec)
+	shell := os.Getenv("SHELL")
+	if shell == "" {
+		shell = "/bin/sh"
+	}
+	bin, err := exec.LookPath(shell)
+	if err != nil {
+		return fmt.Errorf("shell %s: %w", shell, err)
+	}
+	if err := os.Chdir(rec.Worktree); err != nil {
+		return err
+	}
+	return syscall.Exec(bin, []string{bin, "-l"}, os.Environ())
 }
