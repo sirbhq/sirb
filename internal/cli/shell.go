@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -30,6 +31,14 @@ func runShell(cmd *cobra.Command, args []string) error {
 		// Run by tmux run-shell, which pages any output: show an error in
 		// the status line instead.
 		err := openShellTab(name, force)
+		var full *agent.FullError
+		if errors.As(err, &full) {
+			// A bare shell costs little, and ctrl+b c can't ask: open it
+			// and say the laptop is Full instead of refusing.
+			if err = openShellTab(name, true); err == nil {
+				err = fmt.Errorf("shell opened; laptop is Full (%s)", full.Why)
+			}
+		}
 		if err == nil {
 			return nil
 		}
