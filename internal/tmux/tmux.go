@@ -275,3 +275,34 @@ func (c *Client) Swap(a, b string) error {
 	_, err := c.Run("swap-pane", "-d", "-s", a, "-t", b)
 	return err
 }
+
+// ClientBinary is the tmux binary to run for an interactive client (attach,
+// switch-client). It is a symlink named "sirb" in $SIRB_HOME/bin pointing at
+// tmux, so terminals that show the running program in the tab title show
+// "sirb", not "tmux". Any problem falls back to plain "tmux".
+func ClientBinary() string {
+	real, err := exec.LookPath("tmux")
+	if err != nil {
+		return "tmux"
+	}
+	if real, err = filepath.EvalSymlinks(real); err != nil {
+		return "tmux"
+	}
+	link := filepath.Join(config.Home(), "bin", "sirb")
+	if cur, err := os.Readlink(link); err == nil && cur == real {
+		return link
+	}
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		return "tmux"
+	}
+	tmp := link + ".tmp"
+	_ = os.Remove(tmp)
+	if err := os.Symlink(real, tmp); err != nil {
+		return "tmux"
+	}
+	if err := os.Rename(tmp, link); err != nil {
+		_ = os.Remove(tmp)
+		return "tmux"
+	}
+	return link
+}

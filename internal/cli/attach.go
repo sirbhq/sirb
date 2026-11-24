@@ -39,7 +39,7 @@ func init() {
 			if err := agent.MarkSeen(rec.ID()); err != nil {
 				return err
 			}
-			c := exec.Command("tmux", attachArgs(tm, rec.PaneID, tm.Inside(os.Getenv("TMUX")))...)
+			c := exec.Command(tmux.ClientBinary(), attachArgs(tm, rec.PaneID, tm.Inside(os.Getenv("TMUX")))...)
 			c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 			return c.Run()
 		},
