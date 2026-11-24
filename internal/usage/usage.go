@@ -111,9 +111,7 @@ func Agent(pid int, worktree string) (AgentUsage, error) {
 	if pid > 0 {
 		err := walkTree(pid, func(p *process.Process) {
 			u.Procs++
-			if c, err := p.CPUPercent(); err == nil {
-				u.CPUPct += c
-			}
+			u.CPUPct += cpuPct(p)
 			if mi, err := p.MemoryInfo(); err == nil && mi != nil {
 				u.MemMB += int(mi.RSS >> 20)
 			}
@@ -127,6 +125,38 @@ func Agent(pid int, worktree string) (AgentUsage, error) {
 	}
 	u.DiskMB = diskMB(worktree)
 	return u, nil
+}
+
+type cpuSample struct {
+	secs float64 // user + system CPU seconds
+	at   time.Time
+}
+
+var cpuPrev = struct {
+	sync.Mutex
+	m map[int32]cpuSample
+}{m: map[int32]cpuSample{}}
+
+// cpuPct is p's CPU use (percent of one core) since the last call for it,
+// or its lifetime average on the first call.
+func cpuPct(p *process.Process) float64 {
+	t, err := p.Times()
+	if err != nil {
+		return 0
+	}
+	secs, now := t.User+t.System, time.Now()
+	cpuPrev.Lock()
+	prev, ok := cpuPrev.m[p.Pid]
+	if len(cpuPrev.m) > 4096 { // ponytail: drop all samples rather than track exited pids
+		cpuPrev.m = map[int32]cpuSample{}
+	}
+	cpuPrev.m[p.Pid] = cpuSample{secs, now}
+	cpuPrev.Unlock()
+	if dt := now.Sub(prev.at).Seconds(); ok && dt > 0 && secs >= prev.secs {
+		return (secs - prev.secs) / dt * 100
+	}
+	c, _ := p.CPUPercent()
+	return c
 }
 
 // walkTree calls fn on the process pid and every process below it.

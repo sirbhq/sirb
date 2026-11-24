@@ -1,13 +1,13 @@
  WORKSPACES
  ▾ shop-api                   ! 1
- › ! fix-login             laptop
-   ▶ refactor              laptop
-   · shell · shell         laptop
+ › ! fix-login
+   ▶ refactor            52% 266M
+   · shell · shell
  ▾ weno                       ▶ 1
-   ▶ shell-2 · claude      laptop
+   ▶ shell-2 · claude     3% 1.2G
  ▾ website                    ▶ 1
-   ✓ docs · SOC2           laptop
-   ▶ shell · Fix the logi… laptop
+   ✓ docs · SOC2
+   ▶ shell · Fix the log… 8% 300M
 
  FLEET
  laptop
