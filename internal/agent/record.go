@@ -49,9 +49,14 @@ type Record struct {
 	// the Workspace of the git repo its shell is in, else the directory's
 	// base name ("~" for $HOME). Dir is that shell's current directory.
 	// Both follow the shell's cd; both are "" for other Agents.
-	Place     string    `json:"place,omitempty"`
-	Dir       string    `json:"dir,omitempty"`
-	Task      string    `json:"task"`
+	Place string `json:"place,omitempty"`
+	Dir   string `json:"dir,omitempty"`
+	Task  string `json:"task"`
+	// Title says what the Agent or tab is about: what its Agent CLI set as
+	// the terminal title (glyphs stripped), or, when TitleSet, what the user
+	// named it (sirb title), which the watcher never overwrites.
+	Title     string    `json:"title,omitempty"`
+	TitleSet  bool      `json:"title_set,omitempty"`
 	Machine   string    `json:"machine"`
 	Root      string    `json:"root"`
 	Worktree  string    `json:"worktree"`

@@ -23,7 +23,7 @@ func overviewRows() []agent.Row {
 			UsageOK: true, Disk: 1200, CountsSubs: true, Branch: "sirb/refactor"},
 		{ID: "shop-api/flaky", Agent: "flaky", Workspace: "shop-api", CLI: "gemini", Machine: "laptop", State: "working",
 			Branch: "sirb/flaky"},
-		{ID: "tabs/shell", Agent: "shell", Workspace: "weno", CLI: "shell", Detected: "claude", Machine: "laptop", State: "working",
+		{ID: "tabs/shell", Agent: "shell", Title: "Fix the login bug", Workspace: "weno", CLI: "shell", Detected: "claude", Machine: "laptop", State: "working",
 			Running: true, UsageOK: true, CPU: 5, Mem: 300},
 	}
 }
@@ -61,7 +61,7 @@ func TestOverviewGolden(t *testing.T) {
 	if blocked < 0 || blocked > working {
 		t.Fatalf("blocked Agent must come first:\n%s", got)
 	}
-	for _, want := range []string{"RESULT BRANCH (+a −r)", " 3 ", "?"} {
+	for _, want := range []string{"RESULT BRANCH (+a −r)", " 3 ", "?", "AGENT      TITLE", "shell      Fix the login bug  weno"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("View() lacks %q", want)
 		}

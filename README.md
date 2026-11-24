@@ -26,12 +26,13 @@ sirb new claude "fix the login bug"  # start an Agent in its own Worktree, in th
 sirb                                 # open the dashboard
 ```
 
-Without the dashboard, everything is a plain command. For scripts, `--json` works on the commands that print a result (`ls`, `fleet`, `auth ls`, `new`, `shell`, `diff`, `merge`, `stop`, `resume`, `rm`, `version`); `attach`, `overview` and the dashboard are interactive:
+Without the dashboard, everything is a plain command. For scripts, `--json` works on the commands that print a result (`ls`, `fleet`, `auth ls`, `new`, `shell`, `title`, `diff`, `merge`, `stop`, `resume`, `rm`, `version`); `attach`, `overview` and the dashboard are interactive:
 
 | Command | What it does |
 | --- | --- |
 | `sirb new <cli> "<task>"` | Start an Agent (`--name`, `--force` to start even when the laptop is Full) |
 | `sirb shell` | Open a plain tab: a shell in the current directory (`--dir`), no git needed; start any Agent CLI in it by hand and sirb tracks it (`--name`). `--worktree` opens a shell tab in a new Worktree of this repo instead (branch `sirb/shell`, …; `--force`). See [Tabs](#tabs) |
+| `sirb title <agent> "<text>"` | Name an Agent or tab; the name shows in the sidebar, `ls` and the overview, and sirb no longer takes the title from its Agent CLI. `--clear` (or empty text) goes back to that automatic title; `--selected` names the one selected in the dashboard |
 | `sirb ls` | List Agents and tabs and their Agent State (a tab's CLI shows as `shell`, or `shell→claude` while an Agent CLI runs in it; a plain tab's WORKSPACE is its Place and its BRANCH `-`) |
 | `sirb attach <agent>` | Open the Agent's tmux window |
 | `sirb diff <agent>` | Show the Agent's changes, in `$PAGER`; sirb commits the Agent's Worktree first, so edits it has not committed yet are included |
@@ -59,6 +60,8 @@ The dashboard uses the `ctrl+b` prefix, as herdr does.
 | `ctrl+b d` | Diff of the selected Agent (not a plain tab: it has no Result Branch) |
 | `ctrl+b m` | Merge the selected Agent's Result Branch (not a plain tab) |
 | `ctrl+b q` | Detach |
+| `t` (in the sidebar) | Rename the selected tab or Agent, starting from its current title (empty clears it) |
+| right click (in the sidebar) | Menu for that row: New tab, Rename, Close (Close removes a plain tab; for an Agent it stops it and deletes its Worktree, keeping its branch, as `sirb rm`). On empty space: New tab. A left click shows the row |
 
 ## Tabs
 
@@ -70,6 +73,8 @@ sirb has two kinds of things in the sidebar:
 A plain tab is grouped by where its shell is now, read every second: inside a git repo it shows under that repo's Workspace; anywhere else under the folder's name (`~` for your home). `cd` and it moves; its ID (`tabs/shell`, `tabs/shell-2`, …) stays the same.
 
 When you start `claude`, `codex`, `gemini` or `opencode` in a tab, sirb notices: the row reads `shell · claude`, the tab turns `working`, and its Agent State comes from watching the terminal (blocked on a permission prompt, done when the screen stops changing), since an Agent CLI started by hand gets no sirb hooks, Provider Login or Permission Rules. When it exits, the tab goes back to `idle`.
+
+Rows carry a title, as in herdr: when an Agent CLI sets the terminal title to what it is working on (Claude Code does), the row reads `shell · Fix the login bug` (`fix-login · …` for an Agent), and `ls` and the overview show it in a TITLE column. A tab's automatic title goes away when its Agent CLI exits. Rename a row with `t` or right click → Rename in the sidebar, or `sirb title`; a name you give is kept until you clear it.
 
 On a plain tab, `stop` closes the shell, `resume` opens a new one in its last directory (`$HOME` if that is gone), `rm` forgets it (there is nothing on disk to delete) and `attach` works as usual. `diff` and `merge` refuse: a plain tab has no Result Branch. A Full laptop never refuses a plain tab.
 

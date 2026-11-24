@@ -120,6 +120,9 @@ type Watcher struct {
 	// whose record still has one: a single empty process listing (gopsutil
 	// returns none on a transient error) must not flip the tab to idle.
 	gone map[string]int
+	// stale is, per shell tab, the pane title its Agent CLI left behind on
+	// exit: not taken as a Title again until it changes.
+	stale map[string]string
 	// beforeUpdate, when set, runs between reading the records and writing a
 	// State change. Tests use it to race the watcher.
 	beforeUpdate func(id string)
@@ -156,6 +159,11 @@ func (w *Watcher) Observe(c *tmux.Client, now time.Time) error {
 	for id := range w.seen {
 		if !live[id] {
 			delete(w.seen, id)
+		}
+	}
+	for id := range w.stale {
+		if !live[id] {
+			delete(w.stale, id)
 		}
 	}
 	return errors.Join(errs...)
@@ -212,7 +220,7 @@ func (w *Watcher) observeOne(c *tmux.Client, panes map[string]tmux.PaneInfo, r R
 			}
 		}
 		if found != r.Detected {
-			if err := wrap(w.redetect(r, found, change)); err != nil || found == "" {
+			if err := wrap(w.redetect(r, found, panes[r.PaneID].Title, change)); err != nil || found == "" {
 				return err
 			}
 			// Read back what was written: the screen rules below must
@@ -225,6 +233,11 @@ func (w *Watcher) observeOne(c *tmux.Client, panes map[string]tmux.PaneInfo, r R
 			return nil // a plain shell: nothing to watch
 		}
 		cli = r.Detected
+	}
+	// Only an Agent CLI names the work: a shell tab takes a title only while
+	// one runs in it.
+	if err := w.title(r, panes[r.PaneID].Title, change); err != nil {
+		return wrap(err)
 	}
 	ad, err := adapter.Get(cli)
 	if err != nil {
@@ -312,9 +325,17 @@ func (w *Watcher) place(c *tmux.Client, r Record, change func(func(*Record) func
 
 // redetect records that shell tab r now runs found ("" when the Agent CLI
 // exited). A new Agent CLI starts working; one that exited leaves the tab
-// idle with its Worktree checkpointed (a plain tab has none). The screen is watched afresh.
-func (w *Watcher) redetect(r Record, found string, change func(func(*Record) func() error) error) error {
+// idle with its Worktree checkpointed (a plain tab has none) and drops the
+// automatic Title it gave the tab; paneTitle, what it left as the pane's
+// title, is not taken again. The screen is watched afresh.
+func (w *Watcher) redetect(r Record, found, paneTitle string, change func(func(*Record) func() error) error) error {
 	delete(w.seen, r.ID())
+	if found == "" {
+		if w.stale == nil {
+			w.stale = map[string]string{}
+		}
+		w.stale[r.ID()] = paneTitle
+	}
 	return change(func(cur *Record) func() error {
 		cur.Detected = found
 		cur.UpdatedAt = time.Now()
@@ -323,6 +344,9 @@ func (w *Watcher) redetect(r Record, found string, change func(func(*Record) fun
 			return nil
 		}
 		cur.State = Idle
+		if !cur.TitleSet {
+			cur.Title = ""
+		}
 		done := *cur
 		return func() error { return Checkpoint(done) }
 	})

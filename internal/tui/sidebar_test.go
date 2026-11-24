@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,8 +35,8 @@ func fleet() []agent.Record {
 		{Workspace: "shop-api", Name: "refactor", Machine: "laptop", State: agent.Working, CreatedAt: t0},
 		{Workspace: agent.Tabs, Place: "shop-api", Name: "shell", CLI: agent.Shell, Machine: "laptop", State: agent.Idle, CreatedAt: t0.Add(4 * time.Minute)},
 		{Workspace: agent.Tabs, Place: "weno", Name: "shell-2", CLI: agent.Shell, Detected: "claude", Machine: "laptop", State: agent.Working, CreatedAt: t0.Add(5 * time.Minute)},
-		{Workspace: "website", Name: "docs", Machine: "laptop", State: agent.Done, CreatedAt: t0.Add(time.Minute)},
-		{Workspace: "website", Name: "shell", CLI: agent.Shell, Detected: "claude", Machine: "laptop", State: agent.Working, CreatedAt: t0.Add(3 * time.Minute)},
+		{Workspace: "website", Name: "docs", Title: "SOC2", TitleSet: true, Machine: "laptop", State: agent.Done, CreatedAt: t0.Add(time.Minute)},
+		{Workspace: "website", Name: "shell", CLI: agent.Shell, Detected: "claude", Title: "Fix the login bug", Machine: "laptop", State: agent.Working, CreatedAt: t0.Add(3 * time.Minute)},
 	}
 }
 
@@ -72,8 +73,12 @@ func TestSidebarRender(t *testing.T) {
 	if !(ws >= 0 && ws < blocked && blocked < working) {
 		t.Fatalf("want the shop-api header, then the blocked row, then the working row:\n%s", got)
 	}
-	if !strings.Contains(got, "▶ shell · claude") {
-		t.Fatalf("want the shell tab as \"shell · claude\":\n%s", got)
+	// A title replaces the detected CLI, cut to the sidebar's width.
+	if !strings.Contains(got, "▶ shell · Fix the logi…") || strings.Contains(got, "▶ shell · claude") {
+		t.Fatalf("want the shell tab as \"shell · Fix the login bug\", cut:\n%s", got)
+	}
+	if !strings.Contains(got, "✓ docs · SOC2") {
+		t.Fatalf("want the titled Agent as \"docs · SOC2\":\n%s", got)
 	}
 	// Plain tabs sit under their Place, never under a "tabs" Workspace.
 	if strings.Contains(got, "tabs") {
@@ -98,7 +103,7 @@ func TestSidebarKeys(t *testing.T) {
 		return func(id string) error { calls = append(calls, what+" "+id); return nil }
 	}
 	m := loaded(t, Actions{
-		Show: rec("show"), Stop: rec("stop"), Resume: rec("resume"), Select: rec("select"),
+		Show: rec("show"), Stop: rec("stop"), Resume: rec("resume"), Select: rec("select"), Title: rec("title"),
 		New:   func() error { calls = append(calls, "new"); return nil },
 		Shell: func() error { calls = append(calls, "shell"); return nil },
 	})
@@ -126,10 +131,11 @@ func TestSidebarKeys(t *testing.T) {
 	press(runes("r"))
 	press(runes("n"))
 	press(runes("c"))
+	press(runes("t"))
 	want := []string{
 		"select shop-api/refactor", "select tabs/shell", "select tabs/shell-2", "select website/docs",
 		"select website/shell", "show website/shell", "select website/docs", "select tabs/shell-2",
-		"stop tabs/shell-2", "select tabs/shell", "resume tabs/shell", "new", "shell",
+		"stop tabs/shell-2", "select tabs/shell", "resume tabs/shell", "new", "shell", "title tabs/shell",
 	}
 	if strings.Join(calls, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("calls =\n%s\nwant\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))
@@ -168,5 +174,66 @@ func TestSidebarRefreshClearsErrorAndMemNA(t *testing.T) {
 	}
 	if !strings.Contains(v, "laptop mem/cpu/disk n/a") {
 		t.Fatalf("want an n/a line:\n%s", v)
+	}
+}
+
+func TestSidebarRowAt(t *testing.T) {
+	m := loaded(t, Actions{})
+	// The golden: WORKSPACES, ▾ shop-api, fix-login, refactor, shell, ▾ weno,
+	// shell-2, ▾ website, docs, shell, then the fleet.
+	want := map[int]string{0: "", 1: "", 2: "shop-api/fix-login", 3: "shop-api/refactor", 4: "tabs/shell", 5: "",
+		6: "tabs/shell-2", 7: "", 8: "website/docs", 9: "website/shell", 10: "", 12: "", -1: ""}
+	lines := strings.Split(m.View(), "\n")
+	for y, id := range want {
+		got := ""
+		if k := m.rowAt(y); k >= 0 {
+			got = m.recs[k].ID()
+		}
+		if got != id {
+			t.Errorf("rowAt(%d) = %q, want %q", y, got, id)
+		}
+		if id != "" && !strings.Contains(lines[y], m.recs[m.rowAt(y)].Name) {
+			t.Errorf("line %d %q is not %s", y, lines[y], id)
+		}
+	}
+	if k := NewSidebar(Actions{}).rowAt(1); k != -1 {
+		t.Fatalf("empty sidebar rowAt = %d", k)
+	}
+}
+
+func TestSidebarMouse(t *testing.T) {
+	var calls []string
+	rec := func(what string) func(string) error {
+		return func(id string) error { calls = append(calls, what+" "+id); return nil }
+	}
+	m := loaded(t, Actions{
+		Show: rec("show"), Select: rec("select"),
+		Menu: func(id string, x, y int) error {
+			calls = append(calls, fmt.Sprintf("menu %s %d %d", id, x, y))
+			return nil
+		},
+	})
+	click := func(b tea.MouseButton, a tea.MouseAction, x, y int) {
+		var cmd tea.Cmd
+		m, cmd = step(t, m, tea.MouseMsg{X: x, Y: y, Button: b, Action: a})
+		if cmd != nil {
+			if msg := cmd(); msg != nil {
+				m, _ = step(t, m, msg)
+			}
+		}
+	}
+	click(tea.MouseButtonLeft, tea.MouseActionPress, 5, 6)      // shell-2: select and show
+	click(tea.MouseButtonLeft, tea.MouseActionRelease, 5, 6)    // ignored
+	click(tea.MouseButtonRight, tea.MouseActionPress, 3, 8)     // docs: select, then the menu
+	click(tea.MouseButtonRight, tea.MouseActionPress, 3, 8)     // already selected: just the menu
+	click(tea.MouseButtonLeft, tea.MouseActionPress, 5, 7)      // a Workspace line: nothing
+	click(tea.MouseButtonWheelDown, tea.MouseActionPress, 5, 2) // not a click
+	click(tea.MouseButtonRight, tea.MouseActionPress, 1, 20)    // empty area: the menu for no row
+	want := []string{"select tabs/shell-2", "show tabs/shell-2", "select website/docs", "menu website/docs 3 8", "menu website/docs 3 8", "menu  1 20"}
+	if strings.Join(calls, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("calls =\n%s\nwant\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))
+	}
+	if m.selected() != "website/docs" {
+		t.Fatalf("selected = %s", m.selected())
 	}
 }

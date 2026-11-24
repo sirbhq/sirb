@@ -178,13 +178,15 @@ func (c *Client) NewWindow(session, name, dir string, cmd []string, env map[stri
 type PaneInfo struct {
 	Dead  bool
 	Agent string // the @sirb_agent option, "" when unset
+	Title string // #{pane_title}: what the program in it set by OSC, else the hostname
 }
 
 // Panes lists every pane on the server by pane id. A server that is not
 // running has no panes: that is an empty map, not an error. Other failures
 // are errors.
 func (c *Client) Panes() (map[string]PaneInfo, error) {
-	out, err := c.Run("list-panes", "-a", "-F", "#{pane_id} #{pane_dead} #{@sirb_agent}")
+	// The title goes last: it may hold spaces, an Agent id never does.
+	out, err := c.Run("list-panes", "-a", "-F", "#{pane_id} #{pane_dead} #{@sirb_agent} #{pane_title}")
 	if err != nil {
 		if serverAbsent(err) {
 			return map[string]PaneInfo{}, nil
@@ -193,13 +195,16 @@ func (c *Client) Panes() (map[string]PaneInfo, error) {
 	}
 	panes := map[string]PaneInfo{}
 	for _, line := range strings.Split(out, "\n") {
-		f := strings.SplitN(line, " ", 3)
+		f := strings.SplitN(line, " ", 4)
 		if len(f) < 2 {
 			continue
 		}
 		info := PaneInfo{Dead: f[1] != "0"}
-		if len(f) == 3 {
+		if len(f) >= 3 {
 			info.Agent = strings.TrimSpace(f[2])
+		}
+		if len(f) == 4 {
+			info.Title = f[3]
 		}
 		panes[f[0]] = info
 	}

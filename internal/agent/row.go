@@ -12,6 +12,7 @@ import (
 type Row struct {
 	ID        string  `json:"id"`
 	Agent     string  `json:"agent"`
+	Title     string  `json:"title"`
 	Workspace string  `json:"workspace"` // a plain tab's Place
 	CLI       string  `json:"cli"`
 	Detected  string  `json:"detected,omitempty"` // a shell tab's running Agent CLI
@@ -47,7 +48,7 @@ func NewProbe(tm *tmux.Client) Probe {
 // than failing the row.
 func (p Probe) BuildRow(r Record) Row {
 	row := Row{
-		ID: r.ID(), Agent: r.Name, Workspace: r.Group(), CLI: r.CLI, Detected: r.Detected, Machine: r.Machine,
+		ID: r.ID(), Agent: r.Name, Title: r.Title, Workspace: r.Group(), CLI: r.CLI, Detected: r.Detected, Machine: r.Machine,
 		State: string(r.State), Sub: r.SubAgents, Branch: r.Branch,
 	}
 	if ad, err := adapter.Get(r.CLI); err == nil {

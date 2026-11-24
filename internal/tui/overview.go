@@ -129,7 +129,7 @@ func (m Overview) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-var overviewHeader = []string{"AGENT", "WORKSPACE", "MACHINE", "STATE", "CPU", "MEM", "DISK", "SUB", "RESULT BRANCH (+a −r)"}
+var overviewHeader = []string{"AGENT", "TITLE", "WORKSPACE", "MACHINE", "STATE", "CPU", "MEM", "DISK", "SUB", "RESULT BRANCH (+a −r)"}
 
 // cells is a row's columns. A measurement that failed shows as "?", and
 // CPU and MEM of an Agent with no process as "-".
@@ -152,7 +152,11 @@ func cells(r agent.Row) []string {
 	} else if r.DiffOK {
 		branch = fmt.Sprintf("%s +%d −%d", r.Branch, r.Added, r.Removed)
 	}
-	return []string{r.Agent, r.Workspace, r.Machine, symbol(agent.State(r.State)) + " " + r.State, cpu, mem, disk, sub, branch}
+	title := r.Title
+	if title == "" {
+		title = "–"
+	}
+	return []string{r.Agent, title, r.Workspace, r.Machine, symbol(agent.State(r.State)) + " " + r.State, cpu, mem, disk, sub, branch}
 }
 
 // pad left-aligns s in w columns.
@@ -195,7 +199,7 @@ func (m Overview) View() string {
 	for i, r := range m.rows {
 		mark := "  "
 		style := func(c int, s string) string {
-			if c == 3 { // STATE carries the Agent State's colour
+			if c == 4 { // STATE carries the Agent State's colour
 				return stateStyle(agent.State(r.State)).Render(s)
 			}
 			return s
