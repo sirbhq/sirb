@@ -31,8 +31,8 @@ Without the dashboard, everything is a plain command. For scripts, `--json` work
 | Command | What it does |
 | --- | --- |
 | `sirb new <cli> "<task>"` | Start an Agent (`--name`, `--force` to start even when the laptop is Full) |
-| `sirb shell` | Open a shell tab: a shell in a new Worktree (branch `sirb/shell`, `sirb/shell-2`, …); start any Agent CLI in it by hand and sirb tracks it (`--name`, `--force`) |
-| `sirb ls` | List Agents and their Agent State (a shell tab's CLI shows as `shell`, or `shell→claude` while an Agent CLI runs in it) |
+| `sirb shell` | Open a plain tab: a shell in the current directory (`--dir`), no git needed; start any Agent CLI in it by hand and sirb tracks it (`--name`). `--worktree` opens a shell tab in a new Worktree of this repo instead (branch `sirb/shell`, …; `--force`). See [Tabs](#tabs) |
+| `sirb ls` | List Agents and tabs and their Agent State (a tab's CLI shows as `shell`, or `shell→claude` while an Agent CLI runs in it; a plain tab's WORKSPACE is its Place and its BRANCH `-`) |
 | `sirb attach <agent>` | Open the Agent's tmux window |
 | `sirb diff <agent>` | Show the Agent's changes, in `$PAGER`; sirb commits the Agent's Worktree first, so edits it has not committed yet are included |
 | `sirb merge <agent>` | Merge the Agent's Result Branch (`sirb/<agent>`) into your current branch (`--squash`); sirb commits the Worktree first. Refuses while a git cherry-pick, revert, merge or rebase is in progress |
@@ -51,18 +51,29 @@ The dashboard uses the `ctrl+b` prefix, as herdr does.
 | Keys | Action |
 | --- | --- |
 | `ctrl+b n` | New Agent |
-| `ctrl+b c` | New shell tab, in the selected Agent's Workspace (`c` in the sidebar too) |
+| `ctrl+b c` | New plain tab, where the selected tab or Agent is, else in the dashboard pane's directory (`c` in the sidebar too) |
 | `ctrl+b v` | Split the pane to the right |
 | `ctrl+b -` | Split the pane downward |
 | `ctrl+b w` | Focus the Workspaces sidebar |
 | `ctrl+b o` | Overview of all Agents |
-| `ctrl+b d` | Diff of the selected Agent |
-| `ctrl+b m` | Merge the selected Agent's Result Branch |
+| `ctrl+b d` | Diff of the selected Agent (not a plain tab: it has no Result Branch) |
+| `ctrl+b m` | Merge the selected Agent's Result Branch (not a plain tab) |
 | `ctrl+b q` | Detach |
 
-## Shell tabs
+## Tabs
 
-A shell tab is a plain login shell in its own Worktree, shown in the sidebar like an Agent (`shell · claude` while Claude Code runs in it). sirb watches its processes: when you start `claude`, `codex`, `gemini` or `opencode` there, the tab turns `working` and its Agent State comes from watching the terminal, since an Agent CLI started by hand gets no sirb hooks, Provider Login or Permission Rules. When the Agent CLI exits, sirb commits the Worktree and the tab goes back to `idle`. `stop`, `resume`, `diff`, `merge` and `rm` work on shell tabs as on any Agent.
+sirb has two kinds of things in the sidebar:
+
+- **Agents** (`sirb new`, `ctrl+b n`) each get their own Worktree and Result Branch (`sirb/<name>`). sirb starts the Agent CLI with its hooks, Provider Login and Permission Rules, commits its work, and `diff`/`merge` bring the work back. Use an Agent for a task whose changes you want kept apart from your checkout.
+- **Plain tabs** (`c`, `ctrl+b c`, `sirb shell`) are your login shell in a directory, as in herdr: no git needed, no Worktree, no branch, nothing committed. Open one anywhere.
+
+A plain tab is grouped by where its shell is now, read every second: inside a git repo it shows under that repo's Workspace; anywhere else under the folder's name (`~` for your home). `cd` and it moves; its ID (`tabs/shell`, `tabs/shell-2`, …) stays the same.
+
+When you start `claude`, `codex`, `gemini` or `opencode` in a tab, sirb notices: the row reads `shell · claude`, the tab turns `working`, and its Agent State comes from watching the terminal (blocked on a permission prompt, done when the screen stops changing), since an Agent CLI started by hand gets no sirb hooks, Provider Login or Permission Rules. When it exits, the tab goes back to `idle`.
+
+On a plain tab, `stop` closes the shell, `resume` opens a new one in its last directory (`$HOME` if that is gone), `rm` forgets it (there is nothing on disk to delete) and `attach` works as usual. `diff` and `merge` refuse: a plain tab has no Result Branch. A Full laptop never refuses a plain tab.
+
+`sirb shell --worktree` still opens the older kind of shell tab: a shell in its own new Worktree (branch `sirb/shell`, …), where an Agent CLI's exit commits the Worktree and `diff`/`merge` work as for an Agent.
 
 ## Configuration
 

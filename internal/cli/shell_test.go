@@ -38,9 +38,40 @@ func shellRepo(t *testing.T) string {
 	return root
 }
 
-func TestShellJSON(t *testing.T) {
+// plainDir is shellRepo, then a fresh directory that is not a git repo as
+// the current directory, which it returns.
+func plainDir(t *testing.T, name string) string {
+	t.Helper()
 	shellRepo(t)
-	out, err := runErr(t, "shell", "--json", "--name", "tab")
+	dir := filepath.Join(t.TempDir(), name)
+	os.MkdirAll(dir, 0o755)
+	dir, _ = filepath.EvalSymlinks(dir)
+	os.Chdir(dir)
+	return dir
+}
+
+func TestShellOpensPlainTab(t *testing.T) {
+	dir := plainDir(t, "blog")
+	out, err := runErr(t, "shell", "--json")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var got struct{ Agent agent.Record }
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	a := got.Agent
+	if a.ID() != "tabs/shell" || !a.Plain() || a.Dir != dir || a.Place != "blog" || a.Branch != "" || a.State != agent.Idle {
+		t.Fatalf("agent = %+v", a)
+	}
+	if human := run(t, "shell"); !strings.Contains(human, "shell-2 opened in "+dir) {
+		t.Fatalf("human = %q", human)
+	}
+}
+
+func TestShellWorktreeJSON(t *testing.T) {
+	shellRepo(t)
+	out, err := runErr(t, "shell", "--worktree", "--json", "--name", "tab")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -53,8 +84,9 @@ func TestShellJSON(t *testing.T) {
 	}
 }
 
+// The bug the user hit: ctrl+b c from a dashboard started outside a git repo.
 func TestShellPromptShowsTab(t *testing.T) {
-	shellRepo(t)
+	dir := plainDir(t, "notes")
 	out, err := runErr(t, "shell", "--prompt")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
@@ -66,14 +98,29 @@ func TestShellPromptShowsTab(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !rec.Plain() || rec.Dir != dir {
+		t.Fatalf("rec = %+v", rec)
+	}
 	slotOf(t, rec.PaneID) // shown in the dashboard
 }
 
-// The new tab goes into the Workspace of the Agent selected in the sidebar,
-// whatever directory the command runs in.
-func TestShellPromptUsesSelectedWorkspace(t *testing.T) {
+// ctrl+b c passes the dashboard pane's directory.
+func TestShellPromptDir(t *testing.T) {
+	plainDir(t, "here")
+	there, _ := filepath.EvalSymlinks(t.TempDir())
+	if out, err := runErr(t, "shell", "--prompt", "--dir", there); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if rec, err := agent.Resolve("shell"); err != nil || rec.Dir != there {
+		t.Fatalf("rec = %+v, err %v", rec, err)
+	}
+}
+
+// The new tab opens in the Workspace of the Agent selected in the sidebar,
+// or in the selected tab's directory, whatever directory the command runs in.
+func TestShellPromptUsesSelected(t *testing.T) {
 	root := shellRepo(t)
-	if _, err := runErr(t, "shell", "--name", "first"); err != nil {
+	if _, err := runErr(t, "shell", "--worktree", "--name", "first"); err != nil {
 		t.Fatal(err)
 	}
 	first, _ := agent.Resolve("first")
@@ -81,22 +128,65 @@ func TestShellPromptUsesSelectedWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.Chdir(t.TempDir()) // not a repo
-	if out, err := runErr(t, "shell", "--prompt"); err != nil {
+	if out, err := runErr(t, "shell", "--prompt", "--name", "second"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	rec, err := agent.Resolve("shell")
-	if err != nil || rec.Root != root {
-		t.Fatalf("rec = %+v, err %v", rec, err)
+	second, err := agent.Resolve("second")
+	if err != nil || second.Dir != root || second.Place != first.Workspace || !second.Plain() {
+		t.Fatalf("rec = %+v, err %v", second, err)
+	}
+	blog, _ := filepath.EvalSymlinks(t.TempDir())
+	agent.Update(second.ID(), func(r *agent.Record) { r.Dir = blog })
+	dash.SetSelected(second.ID())
+	if out, err := runErr(t, "shell", "--prompt", "--name", "third"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if third, err := agent.Resolve("third"); err != nil || third.Dir != blog {
+		t.Fatalf("rec = %+v, err %v", third, err)
 	}
 }
 
 func TestShellRefusesWhenFull(t *testing.T) {
 	fullLaptop(t)
-	if _, err := runErr(t, "shell"); err == nil || !strings.Contains(err.Error(), "laptop is Full") {
+	if _, err := runErr(t, "shell", "--worktree"); err == nil || !strings.Contains(err.Error(), "laptop is Full") {
 		t.Fatalf("err = %v", err)
 	}
-	if out, err := runErr(t, "shell", "--force"); err != nil {
+	if out, err := runErr(t, "shell", "--worktree", "--force"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
+	}
+	// A plain tab costs little: never refused.
+	if out, err := runErr(t, "shell", "--name", "plain"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
+func TestPlainTabCommands(t *testing.T) {
+	plainDir(t, "blog")
+	if out, err := runErr(t, "shell", "--name", "t"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	want := "t is a plain tab: no Result Branch (use sirb new for an Agent with its own Worktree)"
+	for _, args := range [][]string{{"diff", "t"}, {"merge", "t"}, {"merge", "--squash", "t"}} {
+		if _, err := runErr(t, args...); err == nil || err.Error() != want {
+			t.Errorf("%v: err = %v", args, err)
+		}
+	}
+	ls := run(t, "ls")
+	if !strings.Contains(ls, "blog") || strings.Contains(ls, "tabs") || strings.Contains(ls, "+0") {
+		t.Fatalf("ls shows the Place and no branch:\n%s", ls)
+	}
+	run(t, "stop", "t")
+	if out := run(t, "resume", "t"); !strings.Contains(out, "t resumed") {
+		t.Fatalf("resume = %q", out)
+	}
+	if rec, _ := agent.Resolve("t"); rec.State != agent.Idle {
+		t.Fatalf("after resume: %+v", rec)
+	}
+	if out := run(t, "rm", "t"); strings.TrimSpace(out) != "t removed" {
+		t.Fatalf("rm = %q", out)
+	}
+	if _, err := agent.Resolve("t"); err == nil {
+		t.Fatal("record still there")
 	}
 }
 

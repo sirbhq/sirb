@@ -3,5 +3,6 @@
   docs       website    laptop   ✓ done     2%   410M  95M    –    sirb/docs +12 −3
   refactor   shop-api   laptop   ■ stopped  -    -     1200M  0    sirb/refactor ?
   flaky      shop-api   laptop   ▶ working  ?    ?     ?      –    sirb/flaky ?
+  shell      blog       laptop   ▶ working  5%   300M  0M     –    –
 
   ↑↓ move · enter show · q close

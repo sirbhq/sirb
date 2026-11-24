@@ -35,6 +35,9 @@ func runDiff(cmd *cobra.Command, args []string) (paged bool, err error) {
 	if err != nil {
 		return false, err
 	}
+	if rec.Plain() {
+		return false, agent.PlainErr(rec)
+	}
 	if err := agent.Checkpoint(rec); err != nil {
 		return false, err
 	}

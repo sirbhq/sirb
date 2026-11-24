@@ -156,17 +156,18 @@ func (m Sidebar) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// groupByWorkspace keeps each Workspace's Agents together, Workspaces in
-// order of first appearance, so agent.List's blocked-first order carries
-// over to the Workspaces.
+// groupByWorkspace keeps each Workspace's Agents together (a plain tab goes
+// with its Place: Record.Group), Workspaces in order of first appearance,
+// so agent.List's blocked-first order carries over to the Workspaces.
 func groupByWorkspace(recs []agent.Record) []agent.Record {
 	var order []string
 	by := map[string][]agent.Record{}
 	for _, r := range recs {
-		if _, ok := by[r.Workspace]; !ok {
-			order = append(order, r.Workspace)
+		g := r.Group()
+		if _, ok := by[g]; !ok {
+			order = append(order, g)
 		}
-		by[r.Workspace] = append(by[r.Workspace], r)
+		by[g] = append(by[g], r)
 	}
 	out := make([]agent.Record, 0, len(recs))
 	for _, ws := range order {
@@ -218,9 +219,9 @@ func (m Sidebar) View() string {
 	}
 	running := 0
 	for i := 0; i < len(m.recs); {
-		ws := m.recs[i].Workspace
+		ws := m.recs[i].Group()
 		j := i
-		for j < len(m.recs) && m.recs[j].Workspace == ws {
+		for j < len(m.recs) && m.recs[j].Group() == ws {
 			j++
 		}
 		b = append(b, m.line("▾ "+ws, rollup(m.recs[i:j])))

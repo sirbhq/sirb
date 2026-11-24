@@ -147,7 +147,9 @@ func cells(r agent.Row) []string {
 		sub = fmt.Sprint(r.Sub)
 	}
 	branch := r.Branch + " ?"
-	if r.DiffOK {
+	if r.Branch == "" {
+		branch = "–" // a plain tab has no Result Branch
+	} else if r.DiffOK {
 		branch = fmt.Sprintf("%s +%d −%d", r.Branch, r.Added, r.Removed)
 	}
 	return []string{r.Agent, r.Workspace, r.Machine, symbol(agent.State(r.State)) + " " + r.State, cpu, mem, disk, sub, branch}

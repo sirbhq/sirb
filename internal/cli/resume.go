@@ -23,8 +23,12 @@ func init() {
 			if err := dash.Resume(tm, rec.ID()); err != nil {
 				return err
 			}
+			state := agent.Working
+			if now, err := agent.Load(rec.ID()); err == nil {
+				state = now.State // a shell tab comes back idle
+			}
 			return Print(cmd, rec.Name+" resumed · attach: sirb attach "+rec.Name,
-				map[string]string{"agent": rec.ID(), "state": string(agent.Working)})
+				map[string]string{"agent": rec.ID(), "state": string(state)})
 		},
 	})
 }

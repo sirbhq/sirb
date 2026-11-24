@@ -2,6 +2,9 @@
  ▾ shop-api                   ! 1
  › ! fix-login             laptop
    ▶ refactor              laptop
+   · shell · shell         laptop
+ ▾ blog                       ▶ 1
+   ▶ shell-2 · claude      laptop
  ▾ website                    ▶ 1
    ✓ docs                  laptop
    ▶ shell · claude        laptop
@@ -11,6 +14,6 @@
    mem   78% ▇▇▇▇▁
    cpu   41% ▇▇▁▁▁
    disk  85% ▇▇▇▇▁
- 4 agents
+ 6 agents
 
  c shell · n agent · q quit

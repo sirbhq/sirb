@@ -34,6 +34,9 @@ func runMerge(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	if rec.Plain() {
+		return agent.PlainErr(rec)
+	}
 	squash, _ := cmd.Flags().GetBool("squash")
 	if p, _ := cmd.Flags().GetBool("prompt"); p {
 		fmt.Fprintf(cmd.OutOrStdout(), "merge %s into the current branch of %s\n\n", rec.Branch, rec.Root)
