@@ -312,3 +312,10 @@ func TestClientBinaryIsASirbLinkToTmux(t *testing.T) {
 		t.Fatalf("second call = %q", again)
 	}
 }
+
+func TestConfHidesStatusBar(t *testing.T) {
+	c := newTestClient(t)
+	if out, err := c.Run("show-options", "-gv", "status"); err != nil || strings.TrimSpace(out) != "off" {
+		t.Fatalf("status = %q, %v", out, err)
+	}
+}
