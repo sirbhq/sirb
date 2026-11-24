@@ -71,7 +71,9 @@ func init() {
 			if err != nil {
 				return err
 			}
-			_, err = tea.NewProgram(tui.NewSidebar(sidebarActions(tm)), tea.WithAltScreen()).Run()
+			// Mouse reporting makes tmux pass clicks, right clicks included,
+			// to the sidebar instead of showing its own pane menu.
+			_, err = tea.NewProgram(tui.NewSidebar(sidebarActions(tm)), tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
 			return err
 		},
 	})
@@ -141,7 +143,32 @@ func sidebarActions(tm *tmux.Client) tui.Actions {
 			_, err = tm.Run("display-popup", "-E", "-w", "72", "-h", "14", shellQuote(sirb)+" new --prompt")
 			return err
 		},
-		Shell:  func() error { return openShellTab("", "") }, // the sidebar runs in the dashboard pane's directory
+		Shell: func() error { return openShellTab("", "") }, // the sidebar runs in the dashboard pane's directory
+		Title: func(id string) error {
+			// The popup's --selected is id: the sidebar saved it on the last move.
+			sirb, err := agent.SirbBinary()
+			if err != nil {
+				return err
+			}
+			_, err = tm.Run(titlePopup(sirb)...)
+			return err
+		},
+		Menu: func(id string, x, y int) error {
+			sirb, err := agent.SirbBinary()
+			if err != nil {
+				return err
+			}
+			var rec *agent.Record
+			if id != "" {
+				r, err := agent.Load(id)
+				if err != nil {
+					return err
+				}
+				rec = &r
+			}
+			_, err = tm.Run(sidebarMenu(sirb, os.Getenv("TMUX_PANE"), rec, x, y)...)
+			return err
+		},
 		Select: dash.SetSelected,
 	}
 }

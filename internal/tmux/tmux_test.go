@@ -168,6 +168,10 @@ func TestPanes(t *testing.T) {
 	if err := c.TagPane(pane, "ws/a"); err != nil {
 		t.Fatal(err)
 	}
+	// A title with spaces, as Agent CLIs set it by OSC.
+	if _, err := c.Run("select-pane", "-t", pane, "-T", "✳ Fix the  login bug"); err != nil {
+		t.Fatal(err)
+	}
 	waitFor(t, "pane death", func() bool {
 		p, _ := c.Panes()
 		return p[dead].Dead
@@ -176,7 +180,7 @@ func TestPanes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := p[pane]; got.Dead || got.Agent != "ws/a" {
+	if got := p[pane]; got.Dead || got.Agent != "ws/a" || got.Title != "✳ Fix the  login bug" {
 		t.Fatalf("running pane = %+v", got)
 	}
 	if got := p[dead]; !got.Dead || got.Agent != "" {

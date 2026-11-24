@@ -23,8 +23,12 @@ type Actions struct {
 	Resume  func(id string) error // r
 	New     func() error          // n
 	Shell   func() error          // c: open a shell tab
-	Select  func(id string) error // on every move: remember the highlighted Agent
-	Quit    func() error          // q: detach the dashboard (Agents keep running)
+	Title   func(id string) error // t: name the highlighted Agent or tab
+	// Menu is a right click at pane cell x, y: on a row (id, now selected),
+	// or on no row (id "").
+	Menu   func(id string, x, y int) error
+	Select func(id string) error // on every move: remember the highlighted Agent
+	Quit   func() error          // q: detach the dashboard (Agents keep running)
 }
 
 // Sidebar is the dashboard's left pane: Workspaces with their Agents, and
@@ -119,6 +123,8 @@ func (m Sidebar) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.err = msg.err.Error()
 		}
+	case tea.MouseMsg:
+		return m.click(msg)
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "up", "k":
@@ -139,6 +145,8 @@ func (m Sidebar) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.do(m.act.Stop)
 		case "r":
 			return m, m.do(m.act.Resume)
+		case "t":
+			return m, m.do(m.act.Title)
 		case "q":
 			if m.act.Quit != nil {
 				return m, func() tea.Msg { return doneMsg{m.act.Quit()} }
@@ -154,6 +162,57 @@ func (m Sidebar) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+// click handles a mouse press: a left click on a row selects and shows it
+// (enter), a right click selects it and opens the menu; a right click off
+// the rows opens the menu for no row.
+func (m Sidebar) click(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if msg.Action != tea.MouseActionPress || (msg.Button != tea.MouseButtonLeft && msg.Button != tea.MouseButtonRight) {
+		return m, nil
+	}
+	k := m.rowAt(msg.Y)
+	right := msg.Button == tea.MouseButtonRight
+	if k < 0 {
+		if menu := m.act.Menu; right && menu != nil {
+			return m, func() tea.Msg { return doneMsg{menu("", msg.X, msg.Y)} }
+		}
+		return m, nil
+	}
+	moved := k != m.cursor
+	m.cursor, m.err = k, ""
+	id, sel, show, menu := m.selected(), m.act.Select, m.act.Show, m.act.Menu
+	return m, func() tea.Msg {
+		// Select first: the menu's commands work on the selection.
+		if moved && sel != nil {
+			if err := sel(id); err != nil {
+				return doneMsg{err}
+			}
+		}
+		switch {
+		case right && menu != nil:
+			return doneMsg{menu(id, msg.X, msg.Y)}
+		case !right && show != nil:
+			return doneMsg{show(id)}
+		}
+		return nil
+	}
+}
+
+// rowAt is the index in m.recs of the row View draws on line y, or -1.
+func (m Sidebar) rowAt(y int) int {
+	line := 1 // WORKSPACES
+	for i := 0; i < len(m.recs); {
+		line++ // the Workspace line
+		g := m.recs[i].Group()
+		for ; i < len(m.recs) && m.recs[i].Group() == g; i++ {
+			if line == y {
+				return i
+			}
+			line++
+		}
+	}
+	return -1
 }
 
 // groupByWorkspace keeps each Workspace's Agents together (a plain tab goes
@@ -231,7 +290,9 @@ func (m Sidebar) View() string {
 				running++
 			}
 			mark, name := "  ", r.Name
-			if r.CLI == agent.Shell {
+			if r.Title != "" {
+				name += " · " + r.Title
+			} else if r.CLI == agent.Shell {
 				// A shell tab shows the Agent CLI it runs, if any.
 				what := r.Detected
 				if what == "" {
