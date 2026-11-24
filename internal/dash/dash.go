@@ -419,7 +419,7 @@ func Open(c *tmux.Client) error {
 	if c.Inside(tmuxEnv) {
 		verb = "switch-client"
 	}
-	cmd := exec.Command("tmux", "-L", c.Socket, "-f", c.ConfPath, verb, "-t", "=dash")
+	cmd := exec.Command(tmux.ClientBinary(), "-L", c.Socket, "-f", c.ConfPath, verb, "-t", "=dash")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if tmuxEnv != "" && !c.Inside(tmuxEnv) {
 		for _, kv := range os.Environ() {

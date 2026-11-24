@@ -297,3 +297,18 @@ func TestTemporaryBinaryKeepsExistingConf(t *testing.T) {
 		t.Fatal("missing conf not written")
 	}
 }
+
+func TestClientBinaryIsASirbLinkToTmux(t *testing.T) {
+	t.Setenv("SIRB_HOME", t.TempDir())
+	bin := ClientBinary()
+	if filepath.Base(bin) != "sirb" {
+		t.Fatalf("ClientBinary = %q, want a link named sirb", bin)
+	}
+	out, err := exec.Command(bin, "-V").Output()
+	if err != nil || !strings.HasPrefix(string(out), "tmux") {
+		t.Fatalf("%s -V = %q, %v", bin, out, err)
+	}
+	if again := ClientBinary(); again != bin {
+		t.Fatalf("second call = %q", again)
+	}
+}
