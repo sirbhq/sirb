@@ -188,6 +188,7 @@ func walkTree(pid int, fn func(*process.Process)) error {
 
 // Proc is one process: its executable name and its argv.
 type Proc struct {
+	Pid     int
 	Name    string
 	Args    []string
 	Started time.Time
@@ -198,7 +199,7 @@ type Proc struct {
 func Procs(pid int) ([]Proc, error) {
 	var out []Proc
 	err := walkTree(pid, func(p *process.Process) {
-		var pr Proc
+		pr := Proc{Pid: int(p.Pid)}
 		pr.Name, _ = p.Name()
 		pr.Args, _ = p.CmdlineSlice()
 		if ms, err := p.CreateTime(); err == nil {
