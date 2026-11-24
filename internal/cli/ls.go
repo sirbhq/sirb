@@ -44,8 +44,12 @@ func runLs(cmd *cobra.Command, args []string) error {
 		if r.Running {
 			cpu, mem = fmt.Sprintf("%.0f%%", r.CPU), fmt.Sprintf("%dM", r.Mem)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%dM\t%d\t%s +%d −%d\n",
-			r.Agent, r.Workspace, cli, r.Machine, r.State, cpu, mem, r.Disk, r.Sub, r.Branch, r.Added, r.Removed)
+		branch := fmt.Sprintf("%s +%d −%d", r.Branch, r.Added, r.Removed)
+		if r.Branch == "" {
+			branch = "-" // a plain tab
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%dM\t%d\t%s\n",
+			r.Agent, r.Workspace, cli, r.Machine, r.State, cpu, mem, r.Disk, r.Sub, branch)
 	}
 	tw.Flush()
 	return Print(cmd, strings.TrimRight(b.String(), "\n"), rows)

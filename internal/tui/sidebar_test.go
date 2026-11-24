@@ -25,12 +25,15 @@ func TestMain(m *testing.M) {
 }
 
 // fleet is three Agents and a shell tab running claude across two
-// Workspaces, in agent.List order.
+// Workspaces, and two plain tabs: one in a shop-api directory, one in weno.
+// In agent.List order.
 func fleet() []agent.Record {
 	t0 := time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC)
 	return []agent.Record{
 		{Workspace: "shop-api", Name: "fix-login", Machine: "laptop", State: agent.Blocked, CreatedAt: t0.Add(2 * time.Minute)},
 		{Workspace: "shop-api", Name: "refactor", Machine: "laptop", State: agent.Working, CreatedAt: t0},
+		{Workspace: agent.Tabs, Place: "shop-api", Name: "shell", CLI: agent.Shell, Machine: "laptop", State: agent.Idle, CreatedAt: t0.Add(4 * time.Minute)},
+		{Workspace: agent.Tabs, Place: "weno", Name: "shell-2", CLI: agent.Shell, Detected: "claude", Machine: "laptop", State: agent.Working, CreatedAt: t0.Add(5 * time.Minute)},
 		{Workspace: "website", Name: "docs", Machine: "laptop", State: agent.Done, CreatedAt: t0.Add(time.Minute)},
 		{Workspace: "website", Name: "shell", CLI: agent.Shell, Detected: "claude", Machine: "laptop", State: agent.Working, CreatedAt: t0.Add(3 * time.Minute)},
 	}
@@ -72,6 +75,16 @@ func TestSidebarRender(t *testing.T) {
 	if !strings.Contains(got, "▶ shell · claude") {
 		t.Fatalf("want the shell tab as \"shell · claude\":\n%s", got)
 	}
+	// Plain tabs sit under their Place, never under a "tabs" Workspace.
+	if strings.Contains(got, "tabs") {
+		t.Fatalf("no tabs group wanted:\n%s", got)
+	}
+	if tab, web := strings.Index(got, "· shell · shell"), strings.Index(got, "▾ website"); tab < 0 || tab > web {
+		t.Fatalf("want the idle plain tab under shop-api:\n%s", got)
+	}
+	if weno := strings.Index(got, "▾ weno"); weno < 0 || !strings.Contains(got[weno:], "▶ shell-2 · claude") {
+		t.Fatalf("want the weno tab under ▾ weno:\n%s", got)
+	}
 	for _, line := range strings.Split(got, "\n") {
 		if w := lipgloss.Width(line); w > 34 {
 			t.Fatalf("line %q is %d wide", line, w)
@@ -102,6 +115,8 @@ func TestSidebarKeys(t *testing.T) {
 	press(tea.KeyMsg{Type: tea.KeyDown})
 	press(runes("j"))
 	press(runes("j"))
+	press(runes("j"))
+	press(runes("j"))
 	press(runes("j")) // stays on the last row
 	press(tea.KeyMsg{Type: tea.KeyEnter})
 	press(runes("k"))
@@ -112,9 +127,9 @@ func TestSidebarKeys(t *testing.T) {
 	press(runes("n"))
 	press(runes("c"))
 	want := []string{
-		"select shop-api/refactor", "select website/docs", "select website/shell", "show website/shell",
-		"select website/docs", "select shop-api/refactor", "stop shop-api/refactor", "select shop-api/fix-login",
-		"resume shop-api/fix-login", "new", "shell",
+		"select shop-api/refactor", "select tabs/shell", "select tabs/shell-2", "select website/docs",
+		"select website/shell", "show website/shell", "select website/docs", "select tabs/shell-2",
+		"stop tabs/shell-2", "select tabs/shell", "resume tabs/shell", "new", "shell",
 	}
 	if strings.Join(calls, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("calls =\n%s\nwant\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))

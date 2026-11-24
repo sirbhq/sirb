@@ -35,7 +35,9 @@ func init() {
 				return err
 			}
 			human := rec.Name + " removed · branch " + rec.Branch + " kept"
-			if del {
+			if rec.Plain() {
+				human = rec.Name + " removed" // nothing on disk, no branch
+			} else if del {
 				human = rec.Name + " removed · branch " + rec.Branch + " deleted"
 			}
 			return Print(cmd, human, map[string]any{"agent": rec.ID(), "branch": rec.Branch, "branch_deleted": del})

@@ -141,7 +141,7 @@ func sidebarActions(tm *tmux.Client) tui.Actions {
 			_, err = tm.Run("display-popup", "-E", "-w", "72", "-h", "14", shellQuote(sirb)+" new --prompt")
 			return err
 		},
-		Shell:  func() error { return openShellTab("", false) },
+		Shell:  func() error { return openShellTab("", "") }, // the sidebar runs in the dashboard pane's directory
 		Select: dash.SetSelected,
 	}
 }
@@ -160,6 +160,20 @@ func selectedAgent() (agent.Record, error) {
 		return agent.Record{}, err
 	}
 	return agent.Load(id)
+}
+
+// selectedDir is where something new opens next to the selected tab or
+// Agent: a plain tab's directory, an Agent's Workspace root. "" when nothing
+// is selected.
+func selectedDir() string {
+	sel, err := selectedAgent()
+	if err != nil {
+		return ""
+	}
+	if sel.Plain() {
+		return sel.Dir
+	}
+	return sel.Root
 }
 
 // agentArg is the Agent named by args[0], or the selected one with --selected.

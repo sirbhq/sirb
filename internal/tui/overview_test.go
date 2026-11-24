@@ -23,6 +23,8 @@ func overviewRows() []agent.Row {
 			UsageOK: true, Disk: 1200, CountsSubs: true, Branch: "sirb/refactor"},
 		{ID: "shop-api/flaky", Agent: "flaky", Workspace: "shop-api", CLI: "gemini", Machine: "laptop", State: "working",
 			Branch: "sirb/flaky"},
+		{ID: "tabs/shell", Agent: "shell", Workspace: "weno", CLI: "shell", Detected: "claude", Machine: "laptop", State: "working",
+			Running: true, UsageOK: true, CPU: 5, Mem: 300},
 	}
 }
 
@@ -68,6 +70,10 @@ func TestOverviewGolden(t *testing.T) {
 		if strings.Contains(l, "docs") && !strings.Contains(l, "–") {
 			t.Errorf("codex row must show – for SUB: %q", l)
 		}
+		// A plain tab: its Place, and – for the Result Branch it has none of.
+		if strings.HasPrefix(strings.TrimSpace(l), "shell ") && (!strings.Contains(l, "weno") || !strings.HasSuffix(l, "–") || strings.Contains(l, "?")) {
+			t.Errorf("plain tab row: %q", l)
+		}
 	}
 }
 
@@ -82,6 +88,8 @@ func TestOverviewKeys(t *testing.T) {
 	runes := func(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }
 	press(runes("j"))
 	press(tea.KeyMsg{Type: tea.KeyDown})
+	press(tea.KeyMsg{Type: tea.KeyDown})
+	press(tea.KeyMsg{Type: tea.KeyDown})
 	press(tea.KeyMsg{Type: tea.KeyDown}) // stays on the last row
 	press(runes("k"))
 	cmd := press(tea.KeyMsg{Type: tea.KeyEnter})
@@ -91,8 +99,8 @@ func TestOverviewKeys(t *testing.T) {
 	if _, ok := cmd().(tea.QuitMsg); !ok {
 		t.Fatal("enter must quit the program after showing")
 	}
-	if len(shown) != 1 || shown[0] != "shop-api/refactor" {
-		t.Fatalf("shown = %v, want [shop-api/refactor]", shown)
+	if len(shown) != 1 || shown[0] != "shop-api/flaky" {
+		t.Fatalf("shown = %v, want [shop-api/flaky]", shown)
 	}
 	for _, k := range []tea.KeyMsg{runes("q"), {Type: tea.KeyEsc}} {
 		if _, ok := press(k)().(tea.QuitMsg); !ok {

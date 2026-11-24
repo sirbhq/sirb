@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -14,31 +13,26 @@ import (
 func init() {
 	c := &cobra.Command{
 		Use:   "shell",
-		Short: "Open a shell tab: a shell in a new Worktree; sirb picks up an Agent CLI you start in it",
+		Short: "Open a plain tab: a shell here, no git needed; sirb picks up an Agent CLI you start in it",
 		Args:  cobra.NoArgs,
 		RunE:  runShell,
 	}
 	c.Flags().String("name", "", "tab name (default: shell, shell-2, ...)")
-	c.Flags().Bool("force", false, "start even when the laptop is Full")
-	c.Flags().Bool("prompt", false, "no output: open the tab in the selected Agent's Workspace and show it in the dashboard (ctrl+b c)")
+	c.Flags().String("dir", "", "start in this directory (default: the current one)")
+	c.Flags().Bool("worktree", false, "open a shell tab in a new Worktree of this repo instead (branch sirb/<name>)")
+	c.Flags().Bool("force", false, "with --worktree: start even when the laptop is Full")
+	c.Flags().Bool("prompt", false, "no output: open the tab where the selected tab or Agent is and show it in the dashboard (ctrl+b c)")
 	root.AddCommand(c)
 }
 
 func runShell(cmd *cobra.Command, args []string) error {
 	name, _ := cmd.Flags().GetString("name")
 	force, _ := cmd.Flags().GetBool("force")
+	dir, _ := cmd.Flags().GetString("dir")
 	if p, _ := cmd.Flags().GetBool("prompt"); p {
 		// Run by tmux run-shell, which pages any output: show an error in
 		// the status line instead.
-		err := openShellTab(name, force)
-		var full *agent.FullError
-		if errors.As(err, &full) {
-			// A bare shell costs little, and ctrl+b c can't ask: open it
-			// and say the laptop is Full instead of refusing.
-			if err = openShellTab(name, true); err == nil {
-				err = fmt.Errorf("shell opened; laptop is Full (%s)", full.Why)
-			}
-		}
+		err := openShellTab(name, dir)
 		if err == nil {
 			return nil
 		}
@@ -51,9 +45,20 @@ func runShell(cmd *cobra.Command, args []string) error {
 		}
 		return nil
 	}
-	dir, err := os.Getwd()
-	if err != nil {
-		return err
+	if dir == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		dir = wd
+	}
+	if wt, _ := cmd.Flags().GetBool("worktree"); !wt {
+		rec, err := startTab(dir, name)
+		if err != nil {
+			return err
+		}
+		human := fmt.Sprintf("%s opened in %s · attach: sirb attach %s", rec.Name, rec.Dir, rec.Name)
+		return Print(cmd, human, map[string]any{"agent": rec})
 	}
 	asJSON, _ := cmd.Flags().GetBool("json")
 	rec, notes, err := startShell(dir, name, force, func(s string) {
@@ -68,7 +73,20 @@ func runShell(cmd *cobra.Command, args []string) error {
 	return Print(cmd, human, map[string]any{"agent": rec, "notes": notes})
 }
 
-// startShell opens a shell tab in dir's Workspace; note gets each note as it
+// startTab opens a plain tab in dir.
+func startTab(dir, name string) (agent.Record, error) {
+	sirb, err := sirbBinary()
+	if err != nil {
+		return agent.Record{}, err
+	}
+	tm, err := newTmux()
+	if err != nil {
+		return agent.Record{}, err
+	}
+	return agent.StartTab(agent.StartOpts{Dir: dir, Name: name, Tmux: tm, SirbPath: sirb})
+}
+
+// startShell opens a shell tab with a Worktree in dir's Workspace; note gets each note as it
 // comes, and all of them are returned too.
 func startShell(dir, name string, force bool, note func(string)) (agent.Record, []string, error) {
 	sirb, err := sirbBinary()
@@ -87,17 +105,17 @@ func startShell(dir, name string, force bool, note func(string)) (agent.Record, 
 	return rec, notes, err
 }
 
-// openShellTab opens a shell tab in the selected Agent's Workspace (or the
-// current directory's, as `new --prompt` does) and shows it in the dashboard.
-func openShellTab(name string, force bool) error {
-	dir, err := os.Getwd()
-	if err != nil {
-		return err
+// openShellTab opens a plain tab and shows it in the dashboard. It starts
+// where the selected tab or Agent is (selectedDir), else in dir (ctrl+b c
+// passes the dashboard pane's), else in the current directory, else $HOME.
+func openShellTab(name, dir string) error {
+	if d := selectedDir(); d != "" {
+		dir = d
 	}
-	if sel, err := selectedAgent(); err == nil {
-		dir = sel.Root
+	if dir == "" {
+		dir, _ = os.Getwd()
 	}
-	rec, _, err := startShell(dir, name, force, func(string) {})
+	rec, err := startTab(dir, name)
 	if err != nil {
 		return err
 	}

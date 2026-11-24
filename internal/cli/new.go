@@ -80,15 +80,15 @@ func startAgent(cmd *cobra.Command, dir, cli, task string) (agent.Record, error)
 }
 
 // newPrompted asks for the CLI (default: the last one used) and the task,
-// starts the Agent in the selected Agent's Workspace (or the current
-// directory's) and shows it in the dashboard.
+// starts the Agent in the selected Agent's Workspace or tab's directory (or
+// the current directory's) and shows it in the dashboard.
 func newPrompted(cmd *cobra.Command) error {
 	dir, err := os.Getwd()
 	if err != nil {
 		return err
 	}
-	if sel, err := selectedAgent(); err == nil {
-		dir = sel.Root
+	if d := selectedDir(); d != "" {
+		dir = d
 	}
 	last := lastCLI()
 	in := bufio.NewReader(cmd.InOrStdin())
