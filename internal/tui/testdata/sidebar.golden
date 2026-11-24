@@ -6,5 +6,8 @@
    ✓ docs                  laptop
 
  FLEET
- laptop mem 78% ▇▇▇▇▁
+ laptop
+   mem   78% ▇▇▇▇▁
+   cpu   41% ▇▇▁▁▁
+   disk  85% ▇▇▇▇▁
  3 agents

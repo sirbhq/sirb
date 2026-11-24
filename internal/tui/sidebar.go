@@ -230,9 +230,20 @@ func (m Sidebar) View() string {
 	}
 	b = append(b, "", m.line(styleHeader.Render("FLEET"), ""))
 	if m.machOK {
-		b = append(b, m.line(fmt.Sprintf("%s mem %.0f%% %s", m.mach.Name, m.mach.MemPct, bar(m.mach.MemPct)), ""))
+		b = append(b, m.line(m.mach.Name, ""))
+		for _, u := range []struct {
+			k string
+			v float64
+		}{{"mem ", m.mach.MemPct}, {"cpu ", m.mach.CPUPct}, {"disk", m.mach.DiskPct}} {
+			// ponytail: fixed 80% line (the default Full threshold); read config.Global if users change it.
+			s := styleDim
+			if u.v >= 80 {
+				s = stateStyle(agent.Blocked)
+			}
+			b = append(b, m.line(fmt.Sprintf("  %s %3.0f%% %s", u.k, u.v, s.Render(bar(u.v))), ""))
+		}
 	} else {
-		b = append(b, m.line("laptop mem n/a", ""))
+		b = append(b, m.line("laptop mem/cpu/disk n/a", ""))
 	}
 	agents := "agents"
 	if running == 1 {

@@ -44,7 +44,7 @@ func loaded(t *testing.T, a Actions) Sidebar {
 	t.Helper()
 	m := NewSidebar(a)
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 34, Height: 30})
-	m, _ = step(t, m, dataMsg{recs: fleet(), mach: usage.MachineStatus{Name: "laptop", MemPct: 78}})
+	m, _ = step(t, m, dataMsg{recs: fleet(), mach: usage.MachineStatus{Name: "laptop", MemPct: 78, CPUPct: 41, DiskPct: 85}})
 	return m
 }
 
@@ -142,7 +142,7 @@ func TestSidebarRefreshClearsErrorAndMemNA(t *testing.T) {
 	if strings.Contains(v, "boom") {
 		t.Fatalf("error not cleared by a good refresh:\n%s", v)
 	}
-	if !strings.Contains(v, "laptop mem n/a") {
-		t.Fatalf("want a mem n/a line:\n%s", v)
+	if !strings.Contains(v, "laptop mem/cpu/disk n/a") {
+		t.Fatalf("want an n/a line:\n%s", v)
 	}
 }
