@@ -18,12 +18,15 @@ import (
 type Actions struct {
 	Load    func() ([]agent.Record, error)
 	Machine func() (usage.MachineStatus, error)
-	Show    func(id string) error // enter
-	Stop    func(id string) error // x
-	Resume  func(id string) error // r
-	New     func() error          // n
-	Shell   func() error          // c: open a shell tab
-	Title   func(id string) error // t: name the highlighted Agent or tab
+	// Usage is what a running Agent's processes use now; ok is false when
+	// it has no live process.
+	Usage  func(r agent.Record) (cpuPct float64, memMB int, ok bool)
+	Show   func(id string) error // enter
+	Stop   func(id string) error // x
+	Resume func(id string) error // r
+	New    func() error          // n
+	Shell  func() error          // c: open a shell tab
+	Title  func(id string) error // t: name the highlighted Agent or tab
 	// Menu is a right click at pane cell x, y: on a row (id, now selected),
 	// or on no row (id "").
 	Menu   func(id string, x, y int) error
@@ -36,6 +39,7 @@ type Actions struct {
 type Sidebar struct {
 	act    Actions
 	recs   []agent.Record
+	use    map[string]string // ID → "52% 266M"
 	mach   usage.MachineStatus
 	machOK bool
 	cursor int
@@ -47,6 +51,7 @@ type (
 	tickMsg struct{}
 	dataMsg struct {
 		recs    []agent.Record
+		use     map[string]string
 		mach    usage.MachineStatus
 		machErr error
 		err     error
@@ -62,11 +67,19 @@ func tick() tea.Cmd {
 }
 
 func (m Sidebar) refresh() tea.Cmd {
-	load, machine := m.act.Load, m.act.Machine
+	load, machine, use := m.act.Load, m.act.Machine, m.act.Usage
 	return func() tea.Msg {
 		var d dataMsg
 		if load != nil {
 			d.recs, d.err = load()
+		}
+		if use != nil {
+			d.use = map[string]string{}
+			for _, r := range d.recs {
+				if cpu, mem, ok := use(r); ok {
+					d.use[r.ID()] = fmt.Sprintf("%.0f%% %s", cpu, memSize(mem))
+				}
+			}
 		}
 		if machine != nil {
 			d.mach, d.machErr = machine()
@@ -108,7 +121,7 @@ func (m Sidebar) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		prev := m.selected()
 		m.err = ""
-		m.recs, m.mach, m.machOK = groupByWorkspace(msg.recs), msg.mach, msg.machErr == nil
+		m.recs, m.use, m.mach, m.machOK = groupByWorkspace(msg.recs), msg.use, msg.mach, msg.machErr == nil
 		m.cursor = 0
 		for i, r := range m.recs {
 			if r.ID() == prev {
@@ -264,6 +277,14 @@ func (m Sidebar) line(left, right string) string {
 	return strings.TrimRight(" "+left+strings.Repeat(" ", gap)+right, " ")
 }
 
+// memSize is mb as 266M or 1.2G.
+func memSize(mb int) string {
+	if mb < 1024 {
+		return fmt.Sprintf("%dM", mb)
+	}
+	return fmt.Sprintf("%.1fG", float64(mb)/1024)
+}
+
 func bar(pct float64) string {
 	n := int(math.Round(pct / 20))
 	n = max(0, min(5, n))
@@ -303,7 +324,7 @@ func (m Sidebar) View() string {
 			if k == m.cursor {
 				mark, name = styleSelected.Render("› "), styleSelected.Render(name)
 			}
-			b = append(b, m.line(mark+stateStyle(r.State).Render(symbol(r.State))+" "+name, styleDim.Render(r.Machine)))
+			b = append(b, m.line(mark+stateStyle(r.State).Render(symbol(r.State))+" "+name, styleDim.Render(m.use[r.ID()])))
 		}
 		i = j
 	}

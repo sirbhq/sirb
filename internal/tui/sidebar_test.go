@@ -50,7 +50,8 @@ func loaded(t *testing.T, a Actions) Sidebar {
 	t.Helper()
 	m := NewSidebar(a)
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 34, Height: 30})
-	m, _ = step(t, m, dataMsg{recs: fleet(), mach: usage.MachineStatus{Name: "laptop", MemPct: 78, CPUPct: 41, DiskPct: 85}})
+	use := map[string]string{"shop-api/refactor": "52% 266M", "tabs/shell-2": "3% 1.2G", "website/shell": "8% 300M"}
+	m, _ = step(t, m, dataMsg{recs: fleet(), use: use, mach: usage.MachineStatus{Name: "laptop", MemPct: 78, CPUPct: 41, DiskPct: 85}})
 	return m
 }
 
@@ -74,7 +75,7 @@ func TestSidebarRender(t *testing.T) {
 		t.Fatalf("want the shop-api header, then the blocked row, then the working row:\n%s", got)
 	}
 	// A title replaces the detected CLI, cut to the sidebar's width.
-	if !strings.Contains(got, "▶ shell · Fix the logi…") || strings.Contains(got, "▶ shell · claude") {
+	if !strings.Contains(got, "▶ shell · Fix the log…") || strings.Contains(got, "▶ shell · claude") {
 		t.Fatalf("want the shell tab as \"shell · Fix the login bug\", cut:\n%s", got)
 	}
 	if !strings.Contains(got, "✓ docs · Auth") {
