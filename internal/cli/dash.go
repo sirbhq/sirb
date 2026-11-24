@@ -122,9 +122,8 @@ func sidebarActions(tm *tmux.Client) tui.Actions {
 	return tui.Actions{
 		Load:    agent.List,
 		Machine: usage.Machine,
-		Usage: func(r agent.Record) (float64, int, bool) {
-			row := agent.Probe{PanePID: tm.PanePID, Usage: usage.Agent}.BuildRow(r)
-			return row.CPU, row.Mem, row.Running && row.UsageOK
+		Usage: func(r agent.Record) agent.Row {
+			return agent.Probe{PanePID: tm.PanePID, Usage: usage.Agent, Tokens: agent.ClaudeTokens}.BuildRow(r)
 		},
 		Show: func(id string) error { return dash.Show(tm, id) },
 		Stop: func(id string) error {

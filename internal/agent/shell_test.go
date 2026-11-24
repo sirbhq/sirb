@@ -213,3 +213,29 @@ func TestShellRow(t *testing.T) {
 		t.Fatalf("row = %+v", row)
 	}
 }
+
+func TestRowTokensOnlyForRunningClaude(t *testing.T) {
+	var gotDir string
+	p := Probe{
+		PanePID: func(string) (int, error) { return 42, nil },
+		Tokens: func(pid int, dir string) (usage.Tokens, bool) {
+			gotDir = dir
+			return usage.Tokens{Out: 7}, pid == 42
+		},
+	}
+	tab := Record{Workspace: Tabs, Name: "shell", CLI: Shell, Detected: "claude", Dir: "/w", PaneID: "%1", State: Working}
+	if row := p.BuildRow(tab); row.Tokens == nil || row.Tokens.Out != 7 || gotDir != "/w" {
+		t.Fatalf("claude tab: tokens %v, dir %q", row.Tokens, gotDir)
+	}
+	if row := p.BuildRow(Record{Workspace: "ws", Name: "a", CLI: "claude", Worktree: "/wt", PaneID: "%2", State: Working}); row.Tokens == nil || gotDir != "/wt" {
+		t.Fatalf("claude Agent: tokens %v, dir %q", row.Tokens, gotDir)
+	}
+	tab.Detected = ""
+	if row := p.BuildRow(tab); row.Tokens != nil {
+		t.Fatalf("plain shell got tokens %v", row.Tokens)
+	}
+	tab.Detected, tab.State = "claude", Stopped
+	if row := p.BuildRow(tab); row.Tokens != nil {
+		t.Fatalf("stopped tab got tokens %v", row.Tokens)
+	}
+}
