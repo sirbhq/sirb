@@ -3,6 +3,7 @@ package usage
 import (
 	"os"
 	"os/exec"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -97,8 +98,20 @@ func TestAgentCPUIsCurrent(t *testing.T) {
 	for end := time.Now().Add(500 * time.Millisecond); time.Now().Before(end); {
 	}
 	busy, _ := Agent(pid, "")
-	want := (cpuSecs() - c0) / time.Since(t0).Seconds() * 100
+	want := (cpuSecs() - c0) / time.Since(t0).Seconds() * 100 / float64(runtime.NumCPU())
 	if busy.CPUPct < want*0.7 || busy.CPUPct > want*1.3 {
 		t.Fatalf("busy %.0f%%, want about %.0f%% (this process's use over the last half second)", busy.CPUPct, want)
+	}
+}
+
+func TestMachineCPUIsAShare(t *testing.T) {
+	for i := 0; i < 2; i++ {
+		m, err := Machine()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.CPUPct < 0 || m.CPUPct > 100 {
+			t.Fatalf("cpu %.0f%%: want 0-100", m.CPUPct)
+		}
 	}
 }

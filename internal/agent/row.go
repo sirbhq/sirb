@@ -18,7 +18,7 @@ type Row struct {
 	Detected  string  `json:"detected,omitempty"` // a shell tab's running Agent CLI
 	Machine   string  `json:"machine"`
 	State     string  `json:"state"`
-	CPU       float64 `json:"cpu"`  // percent of one core
+	CPU       float64 `json:"cpu"`  // share of the whole laptop, 0-100
 	Mem       int     `json:"mem"`  // MB
 	Disk      int     `json:"disk"` // MB
 	Sub       int     `json:"sub"`
