@@ -24,6 +24,7 @@ bind d display-popup -E -w 95% -h 85% ` + cmd("diff --selected") + `
 bind m display-popup -E -w 72 -h 10 ` + cmd("merge --selected --prompt") + `
 bind v run-shell ` + cmd("dash split -h") + `
 bind - run-shell ` + cmd("dash split -v") + `
+bind c run-shell ` + cmd("shell --prompt") + `
 bind w select-pane -t dash:0.0
 bind q detach-client
 `

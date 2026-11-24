@@ -2,12 +2,13 @@
  ▾ shop-api                   ! 1
  › ! fix-login             laptop
    ▶ refactor              laptop
- ▾ website                    ✓ 1
+ ▾ website                    ▶ 1
    ✓ docs                  laptop
+   ▶ shell · claude        laptop
 
  FLEET
  laptop
    mem   78% ▇▇▇▇▁
    cpu   41% ▇▇▁▁▁
    disk  85% ▇▇▇▇▁
- 3 agents
+ 4 agents

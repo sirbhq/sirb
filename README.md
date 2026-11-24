@@ -26,12 +26,13 @@ sirb new claude "fix the login bug"  # start an Agent in its own Worktree, in th
 sirb                                 # open the dashboard
 ```
 
-Without the dashboard, everything is a plain command. For scripts, `--json` works on the commands that print a result (`ls`, `fleet`, `auth ls`, `new`, `diff`, `merge`, `stop`, `resume`, `rm`, `version`); `attach`, `overview` and the dashboard are interactive:
+Without the dashboard, everything is a plain command. For scripts, `--json` works on the commands that print a result (`ls`, `fleet`, `auth ls`, `new`, `shell`, `diff`, `merge`, `stop`, `resume`, `rm`, `version`); `attach`, `overview` and the dashboard are interactive:
 
 | Command | What it does |
 | --- | --- |
 | `sirb new <cli> "<task>"` | Start an Agent (`--name`, `--force` to start even when the laptop is Full) |
-| `sirb ls` | List Agents and their Agent State |
+| `sirb shell` | Open a shell tab: a shell in a new Worktree (branch `sirb/shell`, `sirb/shell-2`, …); start any Agent CLI in it by hand and sirb tracks it (`--name`, `--force`) |
+| `sirb ls` | List Agents and their Agent State (a shell tab's CLI shows as `shell`, or `shell→claude` while an Agent CLI runs in it) |
 | `sirb attach <agent>` | Open the Agent's tmux window |
 | `sirb diff <agent>` | Show the Agent's changes, in `$PAGER`; sirb commits the Agent's Worktree first, so edits it has not committed yet are included |
 | `sirb merge <agent>` | Merge the Agent's Result Branch (`sirb/<agent>`) into your current branch (`--squash`); sirb commits the Worktree first. Refuses while a git cherry-pick, revert, merge or rebase is in progress |
@@ -50,6 +51,7 @@ The dashboard uses the `ctrl+b` prefix, as herdr does.
 | Keys | Action |
 | --- | --- |
 | `ctrl+b n` | New Agent |
+| `ctrl+b c` | New shell tab, in the selected Agent's Workspace (`c` in the sidebar too) |
 | `ctrl+b v` | Split the pane to the right |
 | `ctrl+b -` | Split the pane downward |
 | `ctrl+b w` | Focus the Workspaces sidebar |
@@ -57,6 +59,10 @@ The dashboard uses the `ctrl+b` prefix, as herdr does.
 | `ctrl+b d` | Diff of the selected Agent |
 | `ctrl+b m` | Merge the selected Agent's Result Branch |
 | `ctrl+b q` | Detach |
+
+## Shell tabs
+
+A shell tab is a plain login shell in its own Worktree, shown in the sidebar like an Agent (`shell · claude` while Claude Code runs in it). sirb watches its processes: when you start `claude`, `codex`, `gemini` or `opencode` there, the tab turns `working` and its Agent State comes from watching the terminal, since an Agent CLI started by hand gets no sirb hooks, Provider Login or Permission Rules. When the Agent CLI exits, sirb commits the Worktree and the tab goes back to `idle`. `stop`, `resume`, `diff`, `merge` and `rm` work on shell tabs as on any Agent.
 
 ## Configuration
 

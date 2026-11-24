@@ -236,6 +236,7 @@ func TestConfBindings(t *testing.T) {
 		"m": `display-popup -E -h 10 -w 72 "'sirb' merge --selected --prompt"`,
 		"v": `run-shell "'sirb' dash split -h"`,
 		"-": `run-shell "'sirb' dash split -v"`,
+		"c": `run-shell "'sirb' shell --prompt"`,
 		"w": `select-pane -t dash:0.0`,
 		"q": `detach-client`,
 	}

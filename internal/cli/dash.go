@@ -114,6 +114,7 @@ func sidebarActions(tm *tmux.Client) tui.Actions {
 			_, err = tm.Run("display-popup", "-E", "-w", "72", "-h", "14", shellQuote(sirb)+" new --prompt")
 			return err
 		},
+		Shell:  func() error { return openShellTab("", false) },
 		Select: dash.SetSelected,
 	}
 }

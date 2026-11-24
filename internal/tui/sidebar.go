@@ -22,6 +22,7 @@ type Actions struct {
 	Stop    func(id string) error // x
 	Resume  func(id string) error // r
 	New     func() error          // n
+	Shell   func() error          // c: open a shell tab
 	Select  func(id string) error // on every move: remember the highlighted Agent
 }
 
@@ -137,9 +138,12 @@ func (m Sidebar) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.do(m.act.Stop)
 		case "r":
 			return m, m.do(m.act.Resume)
-		case "n":
-			if m.act.New != nil {
-				fn := m.act.New
+		case "n", "c":
+			fn := m.act.New
+			if msg.String() == "c" {
+				fn = m.act.Shell
+			}
+			if fn != nil {
 				return m, func() tea.Msg { return doneMsg{fn()} }
 			}
 		}
@@ -221,6 +225,14 @@ func (m Sidebar) View() string {
 				running++
 			}
 			mark, name := "  ", r.Name
+			if r.CLI == agent.Shell {
+				// A shell tab shows the Agent CLI it runs, if any.
+				what := r.Detected
+				if what == "" {
+					what = agent.Shell
+				}
+				name += " · " + what
+			}
 			if k == m.cursor {
 				mark, name = styleSelected.Render("› "), styleSelected.Render(name)
 			}

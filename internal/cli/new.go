@@ -130,12 +130,13 @@ func newPrompted(cmd *cobra.Command) error {
 	return dash.Show(tm, rec.ID())
 }
 
-// lastCLI is the CLI of the most recently started Agent, or claude.
+// lastCLI is the CLI of the most recently started Agent (shell tabs aside),
+// or claude.
 func lastCLI() string {
 	recs, _ := agent.List()
 	cli, newest := "claude", agent.Record{}
 	for _, r := range recs {
-		if r.CreatedAt.After(newest.CreatedAt) {
+		if r.CLI != agent.Shell && r.CreatedAt.After(newest.CreatedAt) {
 			cli, newest = r.CLI, r
 		}
 	}

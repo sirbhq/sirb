@@ -24,13 +24,15 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// fleet is three Agents across two Workspaces, in agent.List order.
+// fleet is three Agents and a shell tab running claude across two
+// Workspaces, in agent.List order.
 func fleet() []agent.Record {
 	t0 := time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC)
 	return []agent.Record{
 		{Workspace: "shop-api", Name: "fix-login", Machine: "laptop", State: agent.Blocked, CreatedAt: t0.Add(2 * time.Minute)},
 		{Workspace: "shop-api", Name: "refactor", Machine: "laptop", State: agent.Working, CreatedAt: t0},
 		{Workspace: "website", Name: "docs", Machine: "laptop", State: agent.Done, CreatedAt: t0.Add(time.Minute)},
+		{Workspace: "website", Name: "shell", CLI: agent.Shell, Detected: "claude", Machine: "laptop", State: agent.Working, CreatedAt: t0.Add(3 * time.Minute)},
 	}
 }
 
@@ -67,6 +69,9 @@ func TestSidebarRender(t *testing.T) {
 	if !(ws >= 0 && ws < blocked && blocked < working) {
 		t.Fatalf("want the shop-api header, then the blocked row, then the working row:\n%s", got)
 	}
+	if !strings.Contains(got, "▶ shell · claude") {
+		t.Fatalf("want the shell tab as \"shell · claude\":\n%s", got)
+	}
 	for _, line := range strings.Split(got, "\n") {
 		if w := lipgloss.Width(line); w > 34 {
 			t.Fatalf("line %q is %d wide", line, w)
@@ -81,7 +86,8 @@ func TestSidebarKeys(t *testing.T) {
 	}
 	m := loaded(t, Actions{
 		Show: rec("show"), Stop: rec("stop"), Resume: rec("resume"), Select: rec("select"),
-		New: func() error { calls = append(calls, "new"); return nil },
+		New:   func() error { calls = append(calls, "new"); return nil },
+		Shell: func() error { calls = append(calls, "shell"); return nil },
 	})
 	press := func(k tea.KeyMsg) {
 		var cmd tea.Cmd
@@ -95,17 +101,20 @@ func TestSidebarKeys(t *testing.T) {
 	runes := func(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }
 	press(tea.KeyMsg{Type: tea.KeyDown})
 	press(runes("j"))
+	press(runes("j"))
 	press(runes("j")) // stays on the last row
 	press(tea.KeyMsg{Type: tea.KeyEnter})
+	press(runes("k"))
 	press(runes("k"))
 	press(runes("x"))
 	press(tea.KeyMsg{Type: tea.KeyUp})
 	press(runes("r"))
 	press(runes("n"))
+	press(runes("c"))
 	want := []string{
-		"select shop-api/refactor", "select website/docs", "show website/docs",
-		"select shop-api/refactor", "stop shop-api/refactor", "select shop-api/fix-login",
-		"resume shop-api/fix-login", "new",
+		"select shop-api/refactor", "select website/docs", "select website/shell", "show website/shell",
+		"select website/docs", "select shop-api/refactor", "stop shop-api/refactor", "select shop-api/fix-login",
+		"resume shop-api/fix-login", "new", "shell",
 	}
 	if strings.Join(calls, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("calls =\n%s\nwant\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))

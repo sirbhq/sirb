@@ -36,12 +36,16 @@ func runLs(cmd *cobra.Command, args []string) error {
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "AGENT\tWORKSPACE\tCLI\tMACHINE\tSTATE\tCPU\tMEM\tDISK\tSUB\tBRANCH")
 	for _, r := range rows {
+		cli := r.CLI
+		if r.Detected != "" {
+			cli += "→" + r.Detected // a shell tab running an Agent CLI
+		}
 		cpu, mem := "-", "-"
 		if r.Running {
 			cpu, mem = fmt.Sprintf("%.0f%%", r.CPU), fmt.Sprintf("%dM", r.Mem)
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%dM\t%d\t%s +%d −%d\n",
-			r.Agent, r.Workspace, r.CLI, r.Machine, r.State, cpu, mem, r.Disk, r.Sub, r.Branch, r.Added, r.Removed)
+			r.Agent, r.Workspace, cli, r.Machine, r.State, cpu, mem, r.Disk, r.Sub, r.Branch, r.Added, r.Removed)
 	}
 	tw.Flush()
 	return Print(cmd, strings.TrimRight(b.String(), "\n"), rows)
