@@ -12,7 +12,7 @@ import (
 type Row struct {
 	ID        string  `json:"id"`
 	Agent     string  `json:"agent"`
-	Workspace string  `json:"workspace"`
+	Workspace string  `json:"workspace"` // a plain tab's Place
 	CLI       string  `json:"cli"`
 	Detected  string  `json:"detected,omitempty"` // a shell tab's running Agent CLI
 	Machine   string  `json:"machine"`
@@ -47,7 +47,7 @@ func NewProbe(tm *tmux.Client) Probe {
 // than failing the row.
 func (p Probe) BuildRow(r Record) Row {
 	row := Row{
-		ID: r.ID(), Agent: r.Name, Workspace: r.Workspace, CLI: r.CLI, Detected: r.Detected, Machine: r.Machine,
+		ID: r.ID(), Agent: r.Name, Workspace: r.Group(), CLI: r.CLI, Detected: r.Detected, Machine: r.Machine,
 		State: string(r.State), Sub: r.SubAgents, Branch: r.Branch,
 	}
 	if ad, err := adapter.Get(r.CLI); err == nil {
@@ -64,7 +64,7 @@ func (p Probe) BuildRow(r Record) Row {
 			row.CPU, row.Mem, row.Disk, row.Running, row.UsageOK = u.CPUPct, u.MemMB, u.DiskMB, pid > 0, true
 		}
 	}
-	if p.DiffStat != nil {
+	if p.DiffStat != nil && !r.Plain() { // a plain tab has no Result Branch
 		if a, d, err := p.DiffStat(r.Root, r.Base, r.Branch); err == nil {
 			row.Added, row.Removed, row.DiffOK = a, d, true
 		}

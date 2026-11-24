@@ -83,6 +83,103 @@ func StartShell(o StartOpts) (Record, error) {
 	return start(o)
 }
 
+// StartTab opens a plain tab: a login shell in o.Dir ($HOME when empty), no
+// git needed, no Worktree, branch or commits. It lives in Workspace Tabs
+// (named shell, shell-2, ... unless o.Name) and starts idle, grouped under
+// its Place. It is never refused for a Full laptop. o.CLI and o.Task are
+// ignored. The watcher keeps Place and Dir following the shell's cd and
+// detects an Agent CLI the user starts in it.
+func StartTab(o StartOpts) (rec Record, err error) {
+	dir := o.Dir
+	if dir == "" {
+		if dir, err = os.UserHomeDir(); err != nil {
+			return Record{}, err
+		}
+	}
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		return Record{}, fmt.Errorf("%s is not a directory", dir)
+	}
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	if o.Name != "" && !nameRe.MatchString(o.Name) {
+		return Record{}, fmt.Errorf("bad name %q: use lowercase letters, digits and hyphens", o.Name)
+	}
+	sirb := o.SirbPath
+	if sirb == "" {
+		if sirb, err = SirbBinary(); err != nil {
+			return Record{}, err
+		}
+	}
+	now := time.Now()
+	rec = Record{
+		Workspace: Tabs, CLI: Shell, Machine: "laptop", State: Idle,
+		Dir: dir, Place: placeOf(dir), CreatedAt: now, UpdatedAt: now,
+	}
+	taken := func(n string) bool {
+		_, err := os.Stat(config.RecordPath(Tabs, n))
+		return err == nil
+	}
+	// Pick the name and claim it in one go, so two tabs opened at once
+	// can't both be "shell".
+	if err := WithLock(func() error {
+		rec.Name = o.Name
+		if rec.Name == "" {
+			rec.Name = workspace.UniqueName(Shell, taken)
+		} else if taken(rec.Name) {
+			return fmt.Errorf("name %q is already taken by a tab", rec.Name)
+		}
+		return Save(rec)
+	}); err != nil {
+		return Record{}, err
+	}
+	pane, err := openWindow(o.Tmux, rec, sirb, nil, nil)
+	if err != nil {
+		return Record{}, errors.Join(err, Delete(rec.ID()))
+	}
+	rec.PaneID = pane
+	return rec, nil
+}
+
+// placeOf is where a plain tab whose shell is in dir is grouped: the
+// Workspace of the git repo dir is in (an Agent's Worktree counts as its
+// Workspace), else dir's base name, "~" for $HOME.
+func placeOf(dir string) string {
+	real := func(p string) string {
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return r
+		}
+		return p
+	}
+	dir = real(dir)
+	if rel, err := filepath.Rel(real(filepath.Join(config.Home(), "w")), dir); err == nil &&
+		rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return strings.Split(rel, string(filepath.Separator))[0]
+	}
+	if ws, err := workspace.Detect(dir); err == nil {
+		return ws.Name
+	}
+	if home, err := os.UserHomeDir(); err == nil && real(home) == dir {
+		return "~"
+	}
+	return filepath.Base(dir)
+}
+
+// workDir is where r's window opens: its Worktree, or a plain tab's Dir
+// ($HOME when that is gone).
+func (r Record) workDir() string {
+	if !r.Plain() {
+		return r.Worktree
+	}
+	if fi, err := os.Stat(r.Dir); err == nil && fi.IsDir() {
+		return r.Dir
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		return home
+	}
+	return "/"
+}
+
 // start is Start and StartShell: a shell tab skips the adapter checks, is
 // named after "shell" and starts idle.
 func start(o StartOpts) (rec Record, err error) {
@@ -211,7 +308,7 @@ func openWindow(c *tmux.Client, rec Record, sirb string, extraEnv map[string]str
 	if rec.CLI == Shell {
 		verb = "exec-shell"
 	}
-	pane, err := c.NewWindow("agents", rec.ID(), rec.Worktree, []string{sirb, verb, rec.ID()}, tenv)
+	pane, err := c.NewWindow("agents", rec.ID(), rec.workDir(), []string{sirb, verb, rec.ID()}, tenv)
 	if err != nil {
 		return "", err
 	}
@@ -400,18 +497,21 @@ func runSetup(cfg config.Workspace, rec Record) {
 }
 
 // ExecShell runs the Workspace's setup, then replaces this process with the
-// user's login shell ($SHELL, else /bin/sh) in the shell tab's Worktree. It
-// runs inside the shell tab's tmux pane.
+// user's login shell ($SHELL, else /bin/sh) in the shell tab's Worktree. A
+// plain tab has no setup; its shell starts in Dir ($HOME when that is gone).
+// It runs inside the tab's tmux pane.
 func ExecShell(id string) error {
 	rec, err := Load(id)
 	if err != nil {
 		return err
 	}
-	cfg, err := config.LoadWorkspace(rec.Root)
-	if err != nil {
-		return err
+	if !rec.Plain() {
+		cfg, err := config.LoadWorkspace(rec.Root)
+		if err != nil {
+			return err
+		}
+		runSetup(cfg, rec)
 	}
-	runSetup(cfg, rec)
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = "/bin/sh"
@@ -420,7 +520,7 @@ func ExecShell(id string) error {
 	if err != nil {
 		return fmt.Errorf("shell %s: %w", shell, err)
 	}
-	if err := os.Chdir(rec.Worktree); err != nil {
+	if err := os.Chdir(rec.workDir()); err != nil {
 		return err
 	}
 	return syscall.Exec(bin, []string{bin, "-l"}, os.Environ())

@@ -33,6 +33,10 @@ const (
 // the user starts an Agent CLI by hand.
 const Shell = "shell"
 
+// Tabs is the Workspace every plain tab belongs to, so its ID never changes
+// when the user cds elsewhere: tabs/shell, tabs/shell-2, ...
+const Tabs = "tabs"
+
 // Record is what sirb knows about one Agent.
 type Record struct {
 	Workspace string `json:"workspace"`
@@ -40,7 +44,13 @@ type Record struct {
 	CLI       string `json:"cli"` // an Agent CLI, or Shell for a shell tab
 	// Detected is the Agent CLI running in a shell tab's pane right now, ""
 	// when none. Always "" for other Agents.
-	Detected  string    `json:"detected,omitempty"`
+	Detected string `json:"detected,omitempty"`
+	// Place is where the sidebar, ls and the overview group a plain tab:
+	// the Workspace of the git repo its shell is in, else the directory's
+	// base name ("~" for $HOME). Dir is that shell's current directory.
+	// Both follow the shell's cd; both are "" for other Agents.
+	Place     string    `json:"place,omitempty"`
+	Dir       string    `json:"dir,omitempty"`
 	Task      string    `json:"task"`
 	Machine   string    `json:"machine"`
 	Root      string    `json:"root"`
@@ -57,6 +67,23 @@ type Record struct {
 
 // ID is the Agent's "<workspace>/<name>".
 func (r Record) ID() string { return r.Workspace + "/" + r.Name }
+
+// Plain reports whether r is a plain tab: a shell with no Worktree, no
+// branch and no commits (a shell tab with a Worktree is not plain).
+func (r Record) Plain() bool { return r.CLI == Shell && r.Worktree == "" }
+
+// Group is where r is shown: its Place when it has one, else its Workspace.
+func (r Record) Group() string {
+	if r.Place != "" {
+		return r.Place
+	}
+	return r.Workspace
+}
+
+// PlainErr is the error for a Result Branch command run on a plain tab.
+func PlainErr(r Record) error {
+	return fmt.Errorf("%s is a plain tab: no Result Branch (use sirb new for an Agent with its own Worktree)", r.Name)
+}
 
 // splitID splits "<workspace>/<name>"; both parts must be names (nameRe), so
 // an id never points outside sirb's agents directory.
@@ -120,8 +147,8 @@ func readRecord(path string) (Record, error) {
 	return r, nil
 }
 
-// List returns every Agent record: blocked first, then by Workspace, then by
-// CreatedAt.
+// List returns every Agent record: blocked first, then by Group (Workspace,
+// or a plain tab's Place), then by CreatedAt.
 func List() ([]Record, error) {
 	paths, err := filepath.Glob(filepath.Join(config.Home(), "agents", "*", "*.json"))
 	if err != nil {
@@ -146,8 +173,8 @@ func List() ([]Record, error) {
 		if (a.State == Blocked) != (b.State == Blocked) {
 			return a.State == Blocked
 		}
-		if a.Workspace != b.Workspace {
-			return a.Workspace < b.Workspace
+		if a.Group() != b.Group() {
+			return a.Group() < b.Group()
 		}
 		if !a.CreatedAt.Equal(b.CreatedAt) {
 			return a.CreatedAt.Before(b.CreatedAt)

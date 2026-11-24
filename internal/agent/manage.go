@@ -91,7 +91,10 @@ func Stop(c *tmux.Client, id string) error {
 		}
 		waitExit(procs, exitWait)
 	}
-	_, commitErr := gitx.CommitAll(rec.Worktree, "sirb: "+rec.Name+" stopped")
+	var commitErr error
+	if rec.Worktree != "" { // a plain tab has nothing to commit
+		_, commitErr = gitx.CommitAll(rec.Worktree, "sirb: "+rec.Name+" stopped")
+	}
 	if err := Update(id, func(r *Record) {
 		r.State = Stopped
 		r.Detected = ""
@@ -141,7 +144,7 @@ func Resume(c *tmux.Client, id string) error {
 	if rec.State != Stopped {
 		return fmt.Errorf("%s is %s, not stopped", id, rec.State)
 	}
-	if _, err := os.Stat(rec.Worktree); err != nil {
+	if _, err := os.Stat(rec.Worktree); err != nil && !rec.Plain() {
 		return fmt.Errorf("%s: its Worktree is gone (%s)", id, rec.Worktree)
 	}
 	sirb, err := sirbBinary()
@@ -174,8 +177,12 @@ func Resume(c *tmux.Client, id string) error {
 
 // Checkpoint commits the Agent's Worktree ("sirb: <name> checkpoint"), so its
 // Result Branch holds everything it has done so far. A missing Worktree is
-// not an error: there is nothing left to commit.
+// not an error: there is nothing left to commit. Nor is a plain tab, which
+// has none.
 func Checkpoint(rec Record) error {
+	if rec.Worktree == "" {
+		return nil
+	}
 	if _, err := os.Stat(rec.Worktree); err != nil {
 		return nil
 	}
@@ -187,7 +194,11 @@ func Checkpoint(rec Record) error {
 
 // CheckMerged returns an error when the Agent's Result Branch holds work that
 // is not in its Root's HEAD yet, uncommitted edits in its Worktree included.
+// A plain tab has no Result Branch: nil.
 func CheckMerged(rec Record) error {
+	if rec.Plain() {
+		return nil
+	}
 	if _, err := os.Stat(rec.Worktree); err == nil {
 		dirty, err := gitx.Dirty(rec.Worktree)
 		if err != nil {
@@ -214,7 +225,8 @@ func unmergedErr(rec Record) error {
 // Remove stops the Agent, deletes its Worktree and record. The branch (the
 // Result Branch) is kept unless deleteBranch; deleting a branch whose work is
 // not merged yet needs force. A Worktree whose work could not be committed is
-// never removed.
+// never removed. A plain tab has neither: its record is all there is, and
+// deleteBranch is ignored.
 func Remove(c *tmux.Client, id string, deleteBranch, force bool) error {
 	rec, err := Load(id)
 	if err != nil {
@@ -243,7 +255,7 @@ func Remove(c *tmux.Client, id string, deleteBranch, force bool) error {
 			return err
 		}
 	}
-	if deleteBranch {
+	if deleteBranch && !rec.Plain() {
 		if out, err := exec.Command("git", "-C", rec.Root, "branch", "-D", rec.Branch).CombinedOutput(); err != nil {
 			return fmt.Errorf("git branch -D %s: %w: %s", rec.Branch, err, strings.TrimSpace(string(out)))
 		}
