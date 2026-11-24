@@ -1,0 +1,246 @@
+package tui
+
+import (
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/sirbhq/sirb/internal/agent"
+	"github.com/sirbhq/sirb/internal/usage"
+)
+
+// Actions is what the sidebar does to the world. Nil funcs do nothing.
+type Actions struct {
+	Load    func() ([]agent.Record, error)
+	Machine func() (usage.MachineStatus, error)
+	Show    func(id string) error // enter
+	Stop    func(id string) error // x
+	Resume  func(id string) error // r
+	New     func() error          // n
+	Select  func(id string) error // on every move: remember the highlighted Agent
+}
+
+// Sidebar is the dashboard's left pane: Workspaces with their Agents, and
+// the Fleet. It refreshes every second.
+type Sidebar struct {
+	act    Actions
+	recs   []agent.Record
+	mach   usage.MachineStatus
+	machOK bool
+	cursor int
+	width  int
+	err    string
+}
+
+type (
+	tickMsg struct{}
+	dataMsg struct {
+		recs    []agent.Record
+		mach    usage.MachineStatus
+		machErr error
+		err     error
+	}
+	doneMsg struct{ err error }
+)
+
+// NewSidebar returns a sidebar using a for everything it reads and does.
+func NewSidebar(a Actions) Sidebar { return Sidebar{act: a, width: 34} }
+
+func tick() tea.Cmd {
+	return tea.Tick(time.Second, func(time.Time) tea.Msg { return tickMsg{} })
+}
+
+func (m Sidebar) refresh() tea.Cmd {
+	load, machine := m.act.Load, m.act.Machine
+	return func() tea.Msg {
+		var d dataMsg
+		if load != nil {
+			d.recs, d.err = load()
+		}
+		if machine != nil {
+			d.mach, d.machErr = machine()
+		}
+		return d
+	}
+}
+
+func (m Sidebar) Init() tea.Cmd { return tea.Batch(m.refresh(), tick()) }
+
+func (m Sidebar) selected() string {
+	if m.cursor < 0 || m.cursor >= len(m.recs) {
+		return ""
+	}
+	return m.recs[m.cursor].ID()
+}
+
+// do runs an action on the highlighted Agent off the UI loop.
+func (m Sidebar) do(fn func(string) error) tea.Cmd {
+	id := m.selected()
+	if fn == nil || id == "" {
+		return nil
+	}
+	return func() tea.Msg { return doneMsg{fn(id)} }
+}
+
+func (m Sidebar) moved() tea.Cmd { return m.do(m.act.Select) }
+
+func (m Sidebar) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+	case tickMsg:
+		return m, tea.Batch(m.refresh(), tick())
+	case dataMsg:
+		if msg.err != nil {
+			m.err = msg.err.Error()
+			return m, nil
+		}
+		prev := m.selected()
+		m.err = ""
+		m.recs, m.mach, m.machOK = groupByWorkspace(msg.recs), msg.mach, msg.machErr == nil
+		m.cursor = 0
+		for i, r := range m.recs {
+			if r.ID() == prev {
+				m.cursor = i
+			}
+		}
+		if m.selected() != prev {
+			return m, m.moved()
+		}
+	case doneMsg:
+		m.err = ""
+		if msg.err != nil {
+			m.err = msg.err.Error()
+		}
+	case tea.KeyMsg:
+		switch msg.String() {
+		case "up", "k":
+			if m.cursor > 0 {
+				m.cursor--
+				m.err = ""
+				return m, m.moved()
+			}
+		case "down", "j":
+			if m.cursor < len(m.recs)-1 {
+				m.cursor++
+				m.err = ""
+				return m, m.moved()
+			}
+		case "enter":
+			return m, m.do(m.act.Show)
+		case "x":
+			return m, m.do(m.act.Stop)
+		case "r":
+			return m, m.do(m.act.Resume)
+		case "n":
+			if m.act.New != nil {
+				fn := m.act.New
+				return m, func() tea.Msg { return doneMsg{fn()} }
+			}
+		}
+	}
+	return m, nil
+}
+
+// groupByWorkspace keeps each Workspace's Agents together, Workspaces in
+// order of first appearance, so agent.List's blocked-first order carries
+// over to the Workspaces.
+func groupByWorkspace(recs []agent.Record) []agent.Record {
+	var order []string
+	by := map[string][]agent.Record{}
+	for _, r := range recs {
+		if _, ok := by[r.Workspace]; !ok {
+			order = append(order, r.Workspace)
+		}
+		by[r.Workspace] = append(by[r.Workspace], r)
+	}
+	out := make([]agent.Record, 0, len(recs))
+	for _, ws := range order {
+		out = append(out, by[ws]...)
+	}
+	return out
+}
+
+// rollup is a Workspace's state: blocked if any are, else working, else done.
+func rollup(recs []agent.Record) string {
+	n := map[agent.State]int{}
+	for _, r := range recs {
+		n[r.State]++
+	}
+	for _, s := range []agent.State{agent.Blocked, agent.Working, agent.Done} {
+		if n[s] > 0 {
+			return stateStyle(s).Render(fmt.Sprintf("%s %d", symbol(s), n[s]))
+		}
+	}
+	return ""
+}
+
+// line puts left and right on one row of the sidebar's width, with a
+// one-column margin on each side.
+func (m Sidebar) line(left, right string) string {
+	inner := m.width - 2
+	gap := inner - lipgloss.Width(left) - lipgloss.Width(right)
+	if gap < 1 {
+		left = ansi.Truncate(left, inner-lipgloss.Width(right)-1, "…")
+		gap = inner - lipgloss.Width(left) - lipgloss.Width(right)
+		if gap < 0 {
+			gap = 0
+		}
+	}
+	return strings.TrimRight(" "+left+strings.Repeat(" ", gap)+right, " ")
+}
+
+func bar(pct float64) string {
+	n := int(math.Round(pct / 20))
+	n = max(0, min(5, n))
+	return strings.Repeat("▇", n) + strings.Repeat("▁", 5-n)
+}
+
+func (m Sidebar) View() string {
+	var b []string
+	b = append(b, m.line(styleHeader.Render("WORKSPACES"), ""))
+	if len(m.recs) == 0 {
+		b = append(b, m.line(styleDim.Render("no agents · n new agent"), ""))
+	}
+	running := 0
+	for i := 0; i < len(m.recs); {
+		ws := m.recs[i].Workspace
+		j := i
+		for j < len(m.recs) && m.recs[j].Workspace == ws {
+			j++
+		}
+		b = append(b, m.line("▾ "+ws, rollup(m.recs[i:j])))
+		for k := i; k < j; k++ {
+			r := m.recs[k]
+			if r.State != agent.Stopped {
+				running++
+			}
+			mark, name := "  ", r.Name
+			if k == m.cursor {
+				mark, name = styleSelected.Render("› "), styleSelected.Render(name)
+			}
+			b = append(b, m.line(mark+stateStyle(r.State).Render(symbol(r.State))+" "+name, styleDim.Render(r.Machine)))
+		}
+		i = j
+	}
+	b = append(b, "", m.line(styleHeader.Render("FLEET"), ""))
+	if m.machOK {
+		b = append(b, m.line(fmt.Sprintf("%s mem %.0f%% %s", m.mach.Name, m.mach.MemPct, bar(m.mach.MemPct)), ""))
+	} else {
+		b = append(b, m.line("laptop mem n/a", ""))
+	}
+	agents := "agents"
+	if running == 1 {
+		agents = "agent"
+	}
+	b = append(b, m.line(fmt.Sprintf("%d %s", running, agents), ""))
+	if m.err != "" {
+		b = append(b, "", m.line(styleError.Render(ansi.Truncate(m.err, m.width-2, "…")), ""))
+	}
+	return strings.Join(b, "\n")
+}

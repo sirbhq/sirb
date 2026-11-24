@@ -1,0 +1,177 @@
+package cli
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/spf13/cobra"
+
+	"github.com/sirbhq/sirb/internal/agent"
+	"github.com/sirbhq/sirb/internal/dash"
+	"github.com/sirbhq/sirb/internal/tmux"
+	"github.com/sirbhq/sirb/internal/tui"
+	"github.com/sirbhq/sirb/internal/usage"
+)
+
+func init() {
+	open := func(cmd *cobra.Command, args []string) error {
+		tm, err := newTmux()
+		if err != nil {
+			return err
+		}
+		return dash.Open(tm)
+	}
+	root.Args = cobra.NoArgs
+	root.RunE = open // plain `sirb` is `sirb dash`
+
+	d := &cobra.Command{
+		Use:   "dash",
+		Short: "Open the dashboard",
+		Args:  cobra.NoArgs,
+		RunE:  open,
+	}
+	split := &cobra.Command{
+		Use:   "split -h|-v",
+		Short: "Split the dashboard's active slot (-h side by side, -v one above the other)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			h, _ := cmd.Flags().GetBool("h")
+			v, _ := cmd.Flags().GetBool("v")
+			if h == v {
+				return errors.New("use exactly one of -h and -v")
+			}
+			tm, err := newTmux()
+			if err != nil {
+				return err
+			}
+			return dash.Split(tm, v)
+		},
+	}
+	split.Flags().BoolP("h", "h", false, "split side by side")
+	split.Flags().BoolP("v", "v", false, "split one above the other")
+	split.Flags().Bool("help", false, "help for split") // -h is taken
+	d.AddCommand(split)
+	root.AddCommand(d)
+
+	root.AddCommand(&cobra.Command{
+		Use:    "sidebar",
+		Short:  "Run the dashboard's sidebar (internal)",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			tm, err := newTmux()
+			if err != nil {
+				return err
+			}
+			_, err = tea.NewProgram(tui.NewSidebar(sidebarActions(tm)), tea.WithAltScreen()).Run()
+			return err
+		},
+	})
+	root.AddCommand(&cobra.Command{
+		Use:    "blank",
+		Short:  "Show an empty dashboard slot (internal)",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			fmt.Fprint(cmd.OutOrStdout(), "\x1b[?25l\n  "+dash.BlankText+"\n")
+			sig := make(chan os.Signal, 1)
+			signal.Ignore(syscall.SIGINT) // a stray ctrl+c must not kill the slot
+			signal.Notify(sig, syscall.SIGHUP, syscall.SIGTERM)
+			<-sig
+			return nil
+		},
+	})
+}
+
+func sidebarActions(tm *tmux.Client) tui.Actions {
+	return tui.Actions{
+		Load:    agent.List,
+		Machine: usage.Machine,
+		Show:    func(id string) error { return dash.Show(tm, id) },
+		Stop: func(id string) error {
+			rec, err := agent.Load(id)
+			if err != nil {
+				return err
+			}
+			if err := dash.Release(tm, rec.PaneID); err != nil {
+				return err
+			}
+			return agent.Stop(tm, id)
+		},
+		Resume: func(id string) error { return dash.Resume(tm, id) },
+		New: func() error {
+			sirb, err := agent.SirbBinary()
+			if err != nil {
+				return err
+			}
+			_, err = tm.Run("display-popup", "-E", "-w", "72", "-h", "14", shellQuote(sirb)+" new --prompt")
+			return err
+		},
+		Select: dash.SetSelected,
+	}
+}
+
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// selectedAgent resolves --selected: the Agent in the dashboard's active
+// slot, or the one highlighted in the sidebar.
+func selectedAgent() (agent.Record, error) {
+	tm, err := newTmux()
+	if err != nil {
+		return agent.Record{}, err
+	}
+	id, err := dash.Selected(tm)
+	if err != nil {
+		return agent.Record{}, err
+	}
+	return agent.Load(id)
+}
+
+// agentArg is the Agent named by args[0], or the selected one with --selected.
+func agentArg(cmd *cobra.Command, args []string) (agent.Record, error) {
+	if sel, _ := cmd.Flags().GetBool("selected"); sel {
+		if len(args) > 0 {
+			return agent.Record{}, errors.New("give an agent or --selected, not both")
+		}
+		return selectedAgent()
+	}
+	if len(args) != 1 {
+		return agent.Record{}, errors.New("name an agent (or use --selected)")
+	}
+	return agent.Resolve(args[0])
+}
+
+// readLine prints prompt and reads one trimmed line.
+func readLine(cmd *cobra.Command, in *bufio.Reader, prompt string) (string, error) {
+	fmt.Fprint(cmd.OutOrStdout(), prompt)
+	s, err := in.ReadString('\n')
+	if err != nil && (err != io.EOF || s == "") {
+		return "", err
+	}
+	return strings.TrimSpace(s), nil
+}
+
+// holdOpen runs fn in a popup and keeps what it printed on screen until
+// enter (display-popup -E closes as soon as the command exits): always, or
+// only when fn fails.
+func holdOpen(cmd *cobra.Command, always bool, fn func() error) error {
+	err := fn()
+	if err != nil {
+		fmt.Fprintln(cmd.ErrOrStderr(), "error:", err)
+	} else if !always {
+		return nil
+	}
+	fmt.Fprint(cmd.OutOrStdout(), "press enter to close")
+	bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+	if err != nil {
+		cmd.SilenceErrors = true
+	}
+	return err
+}

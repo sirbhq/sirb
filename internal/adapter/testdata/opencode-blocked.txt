@@ -1,0 +1,30 @@
+# source: strings of opencode 1.4.7, checked 2026-11-23
+  ┃
+  ┃  fix the login bug: sessions expire too early
+  ┃
+
+  I'll look at how sessions are created.
+
+  ✱ Grep "maxAge" (3 matches)
+
+  → Read src/auth/session.ts
+
+  The cookie maxAge is in seconds; Express expects milliseconds. Fixing it
+  and running the tests.
+
+  ← Edit src/auth/session.ts
+
+  ┃
+  ┃  △ Permission required
+  ┃
+  ┃  $ pnpm vitest run src/auth
+  ┃
+  ┃  Run the auth tests
+  ┃
+  ┃  Allow once   Allow always   Reject
+  ┃
+  ┃  ⇆ select  enter confirm  esc reject
+  ┃
+
+  ┃  Build  Claude Sonnet 4.5 Anthropic
+  ~/.sirb/w/shop-api/fix-login:sirb/fix-login                       1.4.7

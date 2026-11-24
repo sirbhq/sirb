@@ -1,0 +1,196 @@
+// Package agent stores Agent records: one JSON file per Agent under
+// $SIRB_HOME/agents/<workspace>/<agent>.json.
+package agent
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/sirbhq/sirb/internal/config"
+)
+
+// State is an Agent State.
+type State string
+
+const (
+	Blocked State = "blocked"
+	Working State = "working"
+	Done    State = "done"
+	Idle    State = "idle"
+	Stopped State = "stopped"
+	Lost    State = "lost"
+)
+
+// Record is what sirb knows about one Agent.
+type Record struct {
+	Workspace string    `json:"workspace"`
+	Name      string    `json:"name"`
+	CLI       string    `json:"cli"`
+	Task      string    `json:"task"`
+	Machine   string    `json:"machine"`
+	Root      string    `json:"root"`
+	Worktree  string    `json:"worktree"`
+	Branch    string    `json:"branch"`
+	Base      string    `json:"base"`
+	PaneID    string    `json:"pane_id"`
+	State     State     `json:"state"`
+	Seen      bool      `json:"seen"`
+	SubAgents int       `json:"sub_agents"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// ID is the Agent's "<workspace>/<name>".
+func (r Record) ID() string { return r.Workspace + "/" + r.Name }
+
+// splitID splits "<workspace>/<name>"; both parts must be names (nameRe), so
+// an id never points outside sirb's agents directory.
+func splitID(id string) (ws, name string, err error) {
+	ws, name, ok := strings.Cut(id, "/")
+	if !ok || !nameRe.MatchString(ws) || !nameRe.MatchString(name) {
+		return "", "", fmt.Errorf("bad agent id %q (want <workspace>/<name>)", id)
+	}
+	return ws, name, nil
+}
+
+// Save writes r atomically: a temp file in the same directory, then rename.
+func Save(r Record) error {
+	if _, _, err := splitID(r.ID()); err != nil {
+		return err
+	}
+	path := config.RecordPath(r.Workspace, r.Name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), "."+r.Name+".*.tmp")
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(append(b, '\n'))
+	cerr := f.Close()
+	if werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Rename(f.Name(), path)
+	}
+	if werr != nil {
+		os.Remove(f.Name())
+	}
+	return werr
+}
+
+// Load reads one Agent record.
+func Load(id string) (Record, error) {
+	ws, name, err := splitID(id)
+	if err != nil {
+		return Record{}, err
+	}
+	return readRecord(config.RecordPath(ws, name))
+}
+
+func readRecord(path string) (Record, error) {
+	var r Record
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return r, err
+	}
+	if err := json.Unmarshal(b, &r); err != nil {
+		return r, fmt.Errorf("%s: %w", path, err)
+	}
+	return r, nil
+}
+
+// List returns every Agent record: blocked first, then by Workspace, then by
+// CreatedAt.
+func List() ([]Record, error) {
+	paths, err := filepath.Glob(filepath.Join(config.Home(), "agents", "*", "*.json"))
+	if err != nil {
+		return nil, err
+	}
+	var out []Record
+	for _, p := range paths {
+		if strings.HasPrefix(filepath.Base(p), ".") {
+			continue
+		}
+		r, err := readRecord(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // deleted since the Glob
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if (a.State == Blocked) != (b.State == Blocked) {
+			return a.State == Blocked
+		}
+		if a.Workspace != b.Workspace {
+			return a.Workspace < b.Workspace
+		}
+		if !a.CreatedAt.Equal(b.CreatedAt) {
+			return a.CreatedAt.Before(b.CreatedAt)
+		}
+		return a.Name < b.Name
+	})
+	return out, nil
+}
+
+// Delete removes the Agent's record and its generated-files directory.
+func Delete(id string) error {
+	ws, name, err := splitID(id)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(config.RecordPath(ws, name)); err != nil {
+		return err
+	}
+	return os.RemoveAll(config.AgentDir(ws, name))
+}
+
+// WithLock runs fn while holding an exclusive flock on $SIRB_HOME/lock, the
+// lock that serialises every change to sirb's state files across processes.
+// It is not reentrant: fn must not call WithLock or Update.
+func WithLock(fn func() error) error {
+	if err := os.MkdirAll(config.Home(), 0o700); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(filepath.Join(config.Home(), "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	return fn()
+}
+
+// Update does a read-modify-write of one record under WithLock, so
+// concurrent sirb processes (hooks, watcher, CLI) don't lose each other's
+// changes.
+func Update(id string, fn func(*Record)) error {
+	return WithLock(func() error {
+		r, err := Load(id)
+		if err != nil {
+			return err
+		}
+		fn(&r)
+		return Save(r)
+	})
+}

@@ -1,0 +1,362 @@
+package agent
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/sirbhq/sirb/internal/adapter"
+	"github.com/sirbhq/sirb/internal/config"
+	"github.com/sirbhq/sirb/internal/gitx"
+	"github.com/sirbhq/sirb/internal/logins"
+	"github.com/sirbhq/sirb/internal/tmux"
+	"github.com/sirbhq/sirb/internal/usage"
+	"github.com/sirbhq/sirb/internal/workspace"
+)
+
+// localFull reports whether the laptop is Full and why. Tests replace it.
+var localFull = func() (bool, string, error) {
+	g, err := config.LoadGlobal()
+	if err != nil {
+		return false, "", err
+	}
+	full, why := usage.LocalFull(g)
+	return full, why, nil
+}
+
+// FullError is Start refusing because the laptop is Full; Why says which
+// limit is reached.
+type FullError struct{ Why string }
+
+func (e *FullError) Error() string {
+	return fmt.Sprintf("laptop is Full (%s); stop an agent or use --force", e.Why)
+}
+
+// StartOpts describes one new Agent.
+type StartOpts struct {
+	Dir   string // any directory inside the Workspace
+	CLI   string // "claude", "codex", "gemini", "opencode"
+	Task  string
+	Name  string // optional; defaults to a slug of Task
+	Force bool   // start even when the laptop is Full
+	Tmux  *tmux.Client
+	// SirbPath is the sirb binary exec-agent and hooks run. Defaults to the
+	// running executable.
+	SirbPath string
+	// Note receives warnings and notes meant for the user. May be nil.
+	Note func(string)
+}
+
+var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+// SirbBinary returns the absolute path of the running sirb, symlinks resolved.
+func SirbBinary() (string, error) {
+	p, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(p)
+}
+
+// Start creates the Agent's Worktree and record and opens its tmux window.
+func Start(o StartOpts) (rec Record, err error) {
+	note := o.Note
+	if note == nil {
+		note = func(string) {}
+	}
+	ws, err := workspace.Detect(o.Dir)
+	if err != nil {
+		return Record{}, err
+	}
+	cfg, err := config.LoadWorkspace(ws.Root)
+	if err != nil {
+		return Record{}, err
+	}
+	ad, err := adapter.Get(o.CLI)
+	if err != nil {
+		return Record{}, err
+	}
+	if _, err := exec.LookPath(ad.Binary()); err != nil {
+		return Record{}, fmt.Errorf("%s is not installed or not on PATH", ad.Binary())
+	}
+	if !o.Force {
+		full, why, err := localFull()
+		if err != nil {
+			return Record{}, err
+		}
+		if full {
+			return Record{}, &FullError{Why: why}
+		}
+	}
+	sirb := o.SirbPath
+	if sirb == "" {
+		if sirb, err = SirbBinary(); err != nil {
+			return Record{}, err
+		}
+	}
+
+	taken := func(n string) bool {
+		if _, err := os.Stat(config.RecordPath(ws.Name, n)); err == nil {
+			return true
+		}
+		if err := exec.Command("git", "-C", ws.Root, "rev-parse", "--verify", "-q", "refs/heads/sirb/"+n).Run(); err == nil {
+			return true
+		}
+		_, err := os.Stat(config.WorktreeDir(ws.Name, n))
+		return err == nil
+	}
+	name := o.Name
+	if name == "" {
+		name = workspace.UniqueName(workspace.Slug(o.Task, 3), taken)
+	} else {
+		if !nameRe.MatchString(name) {
+			return Record{}, fmt.Errorf("bad name %q: use lowercase letters, digits and hyphens", name)
+		}
+		if taken(name) {
+			return Record{}, fmt.Errorf("name %q is already taken in this Workspace", name)
+		}
+	}
+
+	base, err := gitx.Base(ws.Root)
+	if err != nil {
+		return Record{}, err
+	}
+	rec = Record{
+		Workspace: ws.Name, Name: name, CLI: o.CLI, Task: o.Task, Machine: "laptop",
+		Root: ws.Root, Worktree: config.WorktreeDir(ws.Name, name), Branch: "sirb/" + name,
+		Base: base, State: Working, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}
+	if err := gitx.AddWorktree(ws.Root, rec.Worktree, rec.Branch, base); err != nil {
+		return Record{}, err
+	}
+	for _, f := range cfg.Sync.ExtraFiles {
+		if err := copyExtra(ws.Root, rec.Worktree, f); err != nil {
+			note("warning: not copying " + f + ": " + err.Error())
+		}
+	}
+	if len(cfg.Permissions.Allow) > 0 && !ad.CanPreApprove() {
+		note("note: " + ad.Name() + " can't pre-approve commands; it will ask for each one")
+	}
+	// From here on any failure undoes the Worktree, its branch and the record.
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, rollback(rec))
+			rec = Record{}
+		}
+	}()
+	if err = Save(rec); err != nil {
+		return rec, err
+	}
+
+	pane, err := openWindow(o.Tmux, rec, sirb, nil, nil)
+	if err != nil {
+		return rec, err
+	}
+	rec.PaneID = pane
+	return rec, nil
+}
+
+// openWindow opens rec's tmux window exactly as Start and Resume both need
+// it: env for the Agent and its hooks, `sirb exec-agent` as the command, the
+// pane tagged with the Agent. extraEnv adds to the env (Resume adds
+// SIRB_RESUME=1). The new PaneID is saved together with apply's change to the
+// record. A failure after the window exists closes it again.
+func openWindow(c *tmux.Client, rec Record, sirb string, extraEnv map[string]string, apply func(*Record)) (string, error) {
+	tenv := map[string]string{"SIRB_AGENT": rec.ID(), "SIRB_BIN": sirb}
+	for _, k := range []string{"SIRB_HOME", "SIRB_KEYCHAIN_SERVICE", "SIRB_TMUX_SOCKET", "PATH"} {
+		if v := os.Getenv(k); v != "" {
+			tenv[k] = v
+		}
+	}
+	for k, v := range extraEnv {
+		tenv[k] = v
+	}
+	pane, err := c.NewWindow("agents", rec.ID(), rec.Worktree, []string{sirb, "exec-agent", rec.ID()}, tenv)
+	if err != nil {
+		return "", err
+	}
+	if err := c.TagPane(pane, rec.ID()); err != nil {
+		return "", errors.Join(err, c.Kill(pane))
+	}
+	if err := Update(rec.ID(), func(r *Record) {
+		r.PaneID = pane
+		if apply != nil {
+			apply(r)
+		}
+	}); err != nil {
+		return "", errors.Join(err, c.Kill(pane))
+	}
+	return pane, nil
+}
+
+// rollback undoes a Start that failed after AddWorktree. The branch was
+// created moments ago for a name just confirmed free, so -D is safe.
+func rollback(rec Record) error {
+	var errs []error
+	if err := os.Remove(config.RecordPath(rec.Workspace, rec.Name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		errs = append(errs, err)
+	}
+	if err := os.RemoveAll(config.AgentDir(rec.Workspace, rec.Name)); err != nil {
+		errs = append(errs, err)
+	}
+	if err := gitx.RemoveWorktree(rec.Root, rec.Worktree); err != nil {
+		errs = append(errs, err)
+	}
+	if out, err := exec.Command("git", "-C", rec.Root, "branch", "-D", rec.Branch).CombinedOutput(); err != nil {
+		errs = append(errs, fmt.Errorf("git branch -D %s: %w: %s", rec.Branch, err, strings.TrimSpace(string(out))))
+	}
+	return errors.Join(errs...)
+}
+
+// mergeEnv returns base with the keys of extra replaced (not duplicated),
+// extra appended in sorted order.
+func mergeEnv(base []string, extra map[string]string) []string {
+	out := make([]string, 0, len(base)+len(extra))
+	for _, kv := range base {
+		k, _, _ := strings.Cut(kv, "=")
+		if _, dup := extra[k]; !dup {
+			out = append(out, kv)
+		}
+	}
+	keys := make([]string, 0, len(extra))
+	for k := range extra {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		out = append(out, k+"="+extra[k])
+	}
+	return out
+}
+
+// setupFailure describes a failed setup command and the exit code to use.
+func setupFailure(err error) (msg string, code int) {
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		return "setup failed (exit 1)", 1
+	}
+	if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return fmt.Sprintf("setup failed (signal %s)", ws.Signal()), 128 + int(ws.Signal())
+	}
+	return fmt.Sprintf("setup failed (exit %d)", ee.ExitCode()), ee.ExitCode()
+}
+
+// copyExtra copies one extra_files path from root into the Worktree.
+func copyExtra(root, worktree, rel string) error {
+	clean := filepath.Clean(rel)
+	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return errors.New("path must be inside the Workspace")
+	}
+	src, err := os.Open(filepath.Join(root, clean))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.New("file does not exist")
+		}
+		return err
+	}
+	defer src.Close()
+	info, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("not a regular file")
+	}
+	dst := filepath.Join(worktree, clean)
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, src); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+// getLogin reads the saved Provider Login. Tests replace it.
+var getLogin = logins.Get
+
+// loginEnv returns the env var holding the CLI's saved Provider Login, or
+// nothing. With no saved login the CLI runs with the user's own environment;
+// it may already be logged in on this laptop. An unavailable keychain is
+// warned about on stderr, not fatal.
+func loginEnv(cli string, stderr io.Writer) map[string]string {
+	name, secret, ok, err := getLogin(cli)
+	if err != nil {
+		fmt.Fprintf(stderr, "warning: keychain unavailable (%v); starting %s without a saved login\n", err, cli)
+		return nil
+	}
+	if ok && name != "" {
+		return map[string]string{name: secret}
+	}
+	return nil
+}
+
+// Exec prepares and replaces this process with the Agent's CLI. It runs
+// inside the Agent's tmux pane. SIRB_RESUME=1 resumes the CLI's last session.
+// On a failed setup it prints the fix and exits with the setup's exit code.
+func Exec(id string) error {
+	rec, err := Load(id)
+	if err != nil {
+		return err
+	}
+	ad, err := adapter.Get(rec.CLI)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.LoadWorkspace(rec.Root)
+	if err != nil {
+		return err
+	}
+	sirb := os.Getenv("SIRB_BIN")
+	if sirb == "" {
+		if sirb, err = SirbBinary(); err != nil {
+			return err
+		}
+	}
+	penv, pargs, err := ad.Prepare(config.AgentDir(rec.Workspace, rec.Name), cfg.Permissions.Allow, sirb)
+	if err != nil {
+		return err
+	}
+	extra := map[string]string{}
+	for k, v := range penv {
+		extra[k] = v
+	}
+	for k, v := range loginEnv(rec.CLI, os.Stderr) {
+		extra[k] = v
+	}
+	env := mergeEnv(os.Environ(), extra)
+
+	if cfg.Setup != "" {
+		c := exec.Command("sh", "-c", cfg.Setup)
+		c.Dir = rec.Worktree
+		c.Stdout, c.Stderr, c.Stdin = os.Stdout, os.Stderr, os.Stdin
+		if err := c.Run(); err != nil {
+			msg, code := setupFailure(err)
+			fmt.Printf("%s; fix .sirb.toml and run: sirb resume %s\n", msg, rec.ID())
+			os.Exit(code)
+		}
+	}
+
+	argv := ad.Command(rec.Task, os.Getenv("SIRB_RESUME") == "1", pargs)
+	bin, err := exec.LookPath(argv[0])
+	if err != nil {
+		return fmt.Errorf("%s is not installed or not on PATH", argv[0])
+	}
+	if err := os.Chdir(rec.Worktree); err != nil {
+		return err
+	}
+	return syscall.Exec(bin, argv, env)
+}

@@ -1,0 +1,160 @@
+// Package usage measures the laptop and each Agent's resource use, and
+// decides when the laptop is Full.
+package usage
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"time"
+
+	"github.com/shirou/gopsutil/v4/disk"
+	"github.com/shirou/gopsutil/v4/load"
+	"github.com/shirou/gopsutil/v4/mem"
+	"github.com/shirou/gopsutil/v4/process"
+
+	"github.com/sirbhq/sirb/internal/config"
+)
+
+const gb = 1 << 30
+
+// MachineStatus is the laptop's current load.
+type MachineStatus struct {
+	Name       string // "laptop"
+	MemPct     float64
+	DiskPct    float64 // of the filesystem holding $SIRB_HOME
+	CPUPct     float64 // 1-minute load average / cores * 100
+	MemTotalGB float64
+	MemAvailGB float64
+}
+
+// machine reads the laptop. Tests replace it.
+var machine = Machine
+
+// Machine reads the laptop's memory, disk and CPU.
+func Machine() (MachineStatus, error) {
+	vm, err := mem.VirtualMemory()
+	if err != nil {
+		return MachineStatus{}, err
+	}
+	home := config.Home()
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		return MachineStatus{}, err
+	}
+	du, err := disk.Usage(home)
+	if err != nil {
+		return MachineStatus{}, err
+	}
+	avg, err := load.Avg()
+	if err != nil {
+		return MachineStatus{}, err
+	}
+	return MachineStatus{
+		Name:       "laptop",
+		MemPct:     vm.UsedPercent,
+		DiskPct:    du.UsedPercent,
+		CPUPct:     avg.Load1 / float64(runtime.NumCPU()) * 100,
+		MemTotalGB: float64(vm.Total) / gb,
+		MemAvailGB: float64(vm.Available) / gb,
+	}, nil
+}
+
+// LocalFull reports whether the laptop is Full, with the reason, such as
+// "memory 83% ≥ 80%". It is also Full when free memory is below the
+// Headroom. A laptop that can't be measured is not Full.
+func LocalFull(g config.Global) (full bool, reason string) {
+	m, err := machine()
+	if err != nil {
+		return false, ""
+	}
+	switch {
+	case m.MemPct >= g.Full.Memory:
+		return true, fmt.Sprintf("memory %.0f%% ≥ %.0f%%", m.MemPct, g.Full.Memory)
+	case m.DiskPct >= g.Full.Disk:
+		return true, fmt.Sprintf("disk %.0f%% ≥ %.0f%%", m.DiskPct, g.Full.Disk)
+	case m.CPUPct >= g.Full.CPU:
+		return true, fmt.Sprintf("cpu %.0f%% ≥ %.0f%%", m.CPUPct, g.Full.CPU)
+	case m.MemAvailGB < g.Headroom.MemoryGB:
+		return true, fmt.Sprintf("free memory %.1f GB < %.0f GB headroom", m.MemAvailGB, g.Headroom.MemoryGB)
+	}
+	return false, ""
+}
+
+// AgentUsage is what one Agent's processes and Worktree use.
+type AgentUsage struct {
+	CPUPct float64
+	MemMB  int
+	DiskMB int
+	Procs  int // processes counted: the pane process and its descendants
+}
+
+const diskTTL = 30 * time.Second
+
+var disks = struct {
+	sync.Mutex
+	m map[string]diskEntry
+}{m: map[string]diskEntry{}}
+
+type diskEntry struct {
+	mb int
+	at time.Time
+}
+
+// Agent sums CPU and memory over the pane process pid and all its
+// descendants, and measures the Worktree's size. A pid of 0 (no process)
+// skips the process part. The Worktree size is cached for 30s per path.
+func Agent(pid int, worktree string) (AgentUsage, error) {
+	var u AgentUsage
+	if pid > 0 {
+		root, err := process.NewProcess(int32(pid))
+		if err != nil {
+			return u, err
+		}
+		var walk func(p *process.Process)
+		walk = func(p *process.Process) {
+			u.Procs++
+			if c, err := p.CPUPercent(); err == nil {
+				u.CPUPct += c
+			}
+			if mi, err := p.MemoryInfo(); err == nil && mi != nil {
+				u.MemMB += int(mi.RSS >> 20)
+			}
+			kids, _ := p.Children()
+			for _, k := range kids {
+				walk(k)
+			}
+		}
+		walk(root)
+		if u.MemMB == 0 && u.Procs > 0 {
+			u.MemMB = 1 // RSS under 1 MB still means running
+		}
+	}
+	u.DiskMB = diskMB(worktree)
+	return u, nil
+}
+
+func diskMB(path string) int {
+	disks.Lock()
+	defer disks.Unlock()
+	if e, ok := disks.m[path]; ok && time.Since(e.at) < diskTTL {
+		return e.mb
+	}
+	var total int64
+	filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.Type().IsRegular() {
+			if info, err := d.Info(); err == nil {
+				total += info.Size()
+			}
+		}
+		return nil
+	})
+	mb := int(total >> 20)
+	disks.m[path] = diskEntry{mb, time.Now()}
+	return mb
+}

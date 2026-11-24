@@ -1,0 +1,31 @@
+# source: https://github.com/openai/codex/blob/main/codex-rs/tui/src/snapshots/codex_tui__status_indicator_widget__tests__renders_with_working_header.snap, checked 2026-11-23
+╭──────────────────────────────────────────────────╮
+│ >_ OpenAI Codex                                  │
+│                                                  │
+│ model:     gpt-5-codex   /model to change        │
+│ directory: ~/.sirb/w/shop-api/fix-login          │
+╰──────────────────────────────────────────────────╯
+
+› fix the login bug: sessions expire too early
+
+• Explored
+  └ Search maxAge in src
+    Read session.ts
+
+• The cookie maxAge is set in seconds but Express expects milliseconds.
+  I'll fix that and run the tests.
+
+• Edited src/auth/session.ts (+1 -1)
+    12 -  maxAge: 60 * 60,
+    12 +  maxAge: 60 * 60 * 1000,
+
+• Ran pnpm vitest run src/auth
+  └ ✓ src/auth/session.test.ts (4 tests) 18ms
+    Test Files  1 passed (1)
+
+• Working (14s • esc to interrupt)
+
+
+› Ask Codex to do anything
+
+  100% context left · ? for shortcuts

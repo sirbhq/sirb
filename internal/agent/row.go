@@ -1,0 +1,72 @@
+package agent
+
+import (
+	"github.com/sirbhq/sirb/internal/adapter"
+	"github.com/sirbhq/sirb/internal/gitx"
+	"github.com/sirbhq/sirb/internal/tmux"
+	"github.com/sirbhq/sirb/internal/usage"
+)
+
+// Row is one Agent with its measured usage and Result Branch diff: what `sirb
+// ls` and the overview show.
+type Row struct {
+	ID        string  `json:"id"`
+	Agent     string  `json:"agent"`
+	Workspace string  `json:"workspace"`
+	CLI       string  `json:"cli"`
+	Machine   string  `json:"machine"`
+	State     string  `json:"state"`
+	CPU       float64 `json:"cpu"`  // percent of one core
+	Mem       int     `json:"mem"`  // MB
+	Disk      int     `json:"disk"` // MB
+	Sub       int     `json:"sub"`
+	Branch    string  `json:"branch"`
+	Added     int     `json:"added"`
+	Removed   int     `json:"removed"`
+
+	Running    bool `json:"-"` // the Agent has a live pane process
+	UsageOK    bool `json:"-"` // CPU, Mem and Disk were measured
+	DiffOK     bool `json:"-"` // Added and Removed were measured
+	CountsSubs bool `json:"-"` // the Agent's CLI reports sub-agents
+}
+
+// Probe is how rows are measured; tests replace its funcs.
+type Probe struct {
+	PanePID  func(paneID string) (int, error)
+	Usage    func(pid int, worktree string) (usage.AgentUsage, error)
+	DiffStat func(root, base, branch string) (added, removed int, err error)
+}
+
+// NewProbe measures through tm, usage and gitx.
+func NewProbe(tm *tmux.Client) Probe {
+	return Probe{PanePID: tm.PanePID, Usage: usage.Agent, DiffStat: gitx.DiffStat}
+}
+
+// BuildRow measures r. A failed measurement leaves its OK flag false rather
+// than failing the row.
+func (p Probe) BuildRow(r Record) Row {
+	row := Row{
+		ID: r.ID(), Agent: r.Name, Workspace: r.Workspace, CLI: r.CLI, Machine: r.Machine,
+		State: string(r.State), Sub: r.SubAgents, Branch: r.Branch,
+	}
+	if ad, err := adapter.Get(r.CLI); err == nil {
+		row.CountsSubs = ad.CountsSubAgents()
+	}
+	pid := 0
+	if r.State != Stopped && r.PaneID != "" && p.PanePID != nil {
+		if n, err := p.PanePID(r.PaneID); err == nil {
+			pid = n
+		}
+	}
+	if p.Usage != nil {
+		if u, err := p.Usage(pid, r.Worktree); err == nil {
+			row.CPU, row.Mem, row.Disk, row.Running, row.UsageOK = u.CPUPct, u.MemMB, u.DiskMB, pid > 0, true
+		}
+	}
+	if p.DiffStat != nil {
+		if a, d, err := p.DiffStat(r.Root, r.Base, r.Branch); err == nil {
+			row.Added, row.Removed, row.DiffOK = a, d, true
+		}
+	}
+	return row
+}

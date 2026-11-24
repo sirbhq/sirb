@@ -1,0 +1,148 @@
+package tui
+
+import (
+	"errors"
+	"flag"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
+
+	"github.com/sirbhq/sirb/internal/agent"
+	"github.com/sirbhq/sirb/internal/usage"
+)
+
+var update = flag.Bool("update", false, "rewrite golden files")
+
+func TestMain(m *testing.M) {
+	lipgloss.SetColorProfile(termenv.Ascii) // goldens are plain text
+	os.Exit(m.Run())
+}
+
+// fleet is three Agents across two Workspaces, in agent.List order.
+func fleet() []agent.Record {
+	t0 := time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC)
+	return []agent.Record{
+		{Workspace: "shop-api", Name: "fix-login", Machine: "laptop", State: agent.Blocked, CreatedAt: t0.Add(2 * time.Minute)},
+		{Workspace: "shop-api", Name: "refactor", Machine: "laptop", State: agent.Working, CreatedAt: t0},
+		{Workspace: "website", Name: "docs", Machine: "laptop", State: agent.Done, CreatedAt: t0.Add(time.Minute)},
+	}
+}
+
+func step(t *testing.T, m Sidebar, msg tea.Msg) (Sidebar, tea.Cmd) {
+	t.Helper()
+	next, cmd := m.Update(msg)
+	return next.(Sidebar), cmd
+}
+
+func loaded(t *testing.T, a Actions) Sidebar {
+	t.Helper()
+	m := NewSidebar(a)
+	m, _ = step(t, m, tea.WindowSizeMsg{Width: 34, Height: 30})
+	m, _ = step(t, m, dataMsg{recs: fleet(), mach: usage.MachineStatus{Name: "laptop", MemPct: 78}})
+	return m
+}
+
+func TestSidebarRender(t *testing.T) {
+	got := loaded(t, Actions{}).View()
+	golden := filepath.Join("testdata", "sidebar.golden")
+	if *update {
+		if err := os.WriteFile(golden, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		t.Fatalf("View() =\n%s\nwant\n%s", got, want)
+	}
+	ws, blocked, working := strings.Index(got, "▾ shop-api"), strings.Index(got, "! fix-login"), strings.Index(got, "▶ refactor")
+	if !(ws >= 0 && ws < blocked && blocked < working) {
+		t.Fatalf("want the shop-api header, then the blocked row, then the working row:\n%s", got)
+	}
+	for _, line := range strings.Split(got, "\n") {
+		if w := lipgloss.Width(line); w > 34 {
+			t.Fatalf("line %q is %d wide", line, w)
+		}
+	}
+}
+
+func TestSidebarKeys(t *testing.T) {
+	var calls []string
+	rec := func(what string) func(string) error {
+		return func(id string) error { calls = append(calls, what+" "+id); return nil }
+	}
+	m := loaded(t, Actions{
+		Show: rec("show"), Stop: rec("stop"), Resume: rec("resume"), Select: rec("select"),
+		New: func() error { calls = append(calls, "new"); return nil },
+	})
+	press := func(k tea.KeyMsg) {
+		var cmd tea.Cmd
+		m, cmd = step(t, m, k)
+		if cmd != nil {
+			if msg := cmd(); msg != nil {
+				m, _ = step(t, m, msg)
+			}
+		}
+	}
+	runes := func(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }
+	press(tea.KeyMsg{Type: tea.KeyDown})
+	press(runes("j"))
+	press(runes("j")) // stays on the last row
+	press(tea.KeyMsg{Type: tea.KeyEnter})
+	press(runes("k"))
+	press(runes("x"))
+	press(tea.KeyMsg{Type: tea.KeyUp})
+	press(runes("r"))
+	press(runes("n"))
+	want := []string{
+		"select shop-api/refactor", "select website/docs", "show website/docs",
+		"select shop-api/refactor", "stop shop-api/refactor", "select shop-api/fix-login",
+		"resume shop-api/fix-login", "new",
+	}
+	if strings.Join(calls, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("calls =\n%s\nwant\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestSidebarShowsActionError(t *testing.T) {
+	m := loaded(t, Actions{Show: func(string) error { return errors.New("boom") }})
+	m, cmd := step(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	m, _ = step(t, m, cmd())
+	if !strings.Contains(m.View(), "boom") {
+		t.Fatalf("error not shown:\n%s", m.View())
+	}
+}
+
+func TestSidebarKeepsSelectionAcrossRefresh(t *testing.T) {
+	m := loaded(t, Actions{})
+	m, _ = step(t, m, tea.KeyMsg{Type: tea.KeyDown}) // refactor
+	recs := fleet()
+	recs[0].State = agent.Idle // fix-login no longer sorts first
+	recs[0], recs[1] = recs[1], recs[0]
+	m, _ = step(t, m, dataMsg{recs: recs})
+	if m.selected() != "shop-api/refactor" {
+		t.Fatalf("selected = %s", m.selected())
+	}
+}
+
+func TestSidebarRefreshClearsErrorAndMemNA(t *testing.T) {
+	m := loaded(t, Actions{Show: func(string) error { return errors.New("boom") }})
+	m, cmd := step(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	m, _ = step(t, m, cmd())
+	m, _ = step(t, m, dataMsg{recs: fleet(), machErr: errors.New("no gopsutil")})
+	v := m.View()
+	if strings.Contains(v, "boom") {
+		t.Fatalf("error not cleared by a good refresh:\n%s", v)
+	}
+	if !strings.Contains(v, "laptop mem n/a") {
+		t.Fatalf("want a mem n/a line:\n%s", v)
+	}
+}

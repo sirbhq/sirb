@@ -1,0 +1,348 @@
+// Package gitx wraps the git operations sirb needs: Worktree base, Result
+// Branch commit, diff and merge. It never modifies the user's index, stash or
+// working tree except through an explicit Merge.
+package gitx
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ErrNoCommits is returned when the repository has no commit to base a Worktree on.
+var ErrNoCommits = errors.New("this repository has no commits yet: make a first commit, then run sirb again")
+
+// ConflictError reports a merge that conflicted and was aborted.
+type ConflictError struct{ Files []string }
+
+func (e *ConflictError) Error() string {
+	return "merge conflict in " + strings.Join(e.Files, ", ")
+}
+
+// run executes git in dir with extra environment and returns raw stdout.
+// Errors include git's stderr.
+func run(dir string, env []string, args ...string) (string, error) {
+	return runTimeout(0, dir, env, args...)
+}
+
+// runTimeout is run with a deadline; 0 means none.
+func runTimeout(timeout time.Duration, dir string, env []string, args ...string) (string, error) {
+	ctx := context.Background()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), env...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return stdout.String(), fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.String(), nil
+}
+
+func out(dir string, args ...string) (string, error) {
+	s, err := run(dir, nil, args...)
+	return strings.TrimSpace(s), err
+}
+
+// Base returns the commit a Worktree starts from: HEAD when the working tree
+// is clean, otherwise a commit (child of HEAD) that snapshots tracked changes,
+// staged changes and untracked, non-ignored files. The user's index, working
+// tree and stash are left untouched.
+func Base(root string) (string, error) {
+	if _, err := run(root, nil, "rev-parse", "--verify", "-q", "HEAD"); err != nil {
+		return "", ErrNoCommits
+	}
+	headSHA, err := out(root, "rev-parse", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	headTree, err := out(root, "rev-parse", "HEAD^{tree}")
+	if err != nil {
+		return "", err
+	}
+
+	tmp, err := os.CreateTemp("", "sirb-index-*")
+	if err != nil {
+		return "", err
+	}
+	tmp.Close()
+	defer os.Remove(tmp.Name())
+
+	idx, err := out(root, "rev-parse", "--git-path", "index")
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(idx) {
+		idx = filepath.Join(root, idx)
+	}
+	if data, err := os.ReadFile(idx); err == nil {
+		if err := os.WriteFile(tmp.Name(), data, 0o600); err != nil {
+			return "", err
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+
+	env := []string{"GIT_INDEX_FILE=" + tmp.Name()}
+	if _, err := run(root, env, "add", "-A"); err != nil {
+		return "", err
+	}
+	tree, err := run(root, env, "write-tree")
+	if err != nil {
+		return "", err
+	}
+	tree = strings.TrimSpace(tree)
+	if tree == headTree {
+		return headSHA, nil
+	}
+	return out(root, "commit-tree", tree, "-p", headSHA, "-m", "sirb: uncommitted changes")
+}
+
+// AddWorktree creates a Worktree at path on a new branch started at base.
+func AddWorktree(root, path, branch, base string) error {
+	_, err := run(root, nil, "worktree", "add", "-b", branch, path, base)
+	return err
+}
+
+// RemoveWorktree deletes the Worktree at path (the branch is kept). Callers
+// must CommitAll first: --force discards uncommitted edits.
+func RemoveWorktree(root, path string) error {
+	if _, err := run(root, nil, "worktree", "remove", "--force", path); err != nil {
+		return err
+	}
+	_, err := run(root, nil, "worktree", "prune")
+	return err
+}
+
+// commitTimeout bounds each git call CommitAll makes.
+const commitTimeout = 60 * time.Second
+
+// CommitAll commits everything in the worktree; false when there was nothing
+// to commit. It is a sirb snapshot, not the user's commit: it skips signing
+// and hooks, and each git call is bounded by commitTimeout.
+func CommitAll(worktree, message string) (bool, error) {
+	if _, err := runTimeout(commitTimeout, worktree, nil, "add", "-A"); err != nil {
+		return false, err
+	}
+	if _, err := runTimeout(commitTimeout, worktree, nil, "diff", "--cached", "--quiet"); err == nil {
+		return false, nil
+	} else if !isExit1(err) {
+		return false, err
+	}
+	if _, err := runTimeout(commitTimeout, worktree, nil, "-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", message); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func isExit1(err error) bool {
+	var ee *exec.ExitError
+	return errors.As(err, &ee) && ee.ExitCode() == 1
+}
+
+// Diff returns the patch from base to branch.
+func Diff(root, base, branch string) (string, error) {
+	return run(root, nil, "diff", base, branch)
+}
+
+// DiffStat returns added and removed line counts from base to branch.
+func DiffStat(root, base, branch string) (added, removed int, err error) {
+	s, err := run(root, nil, "diff", "--numstat", base, branch)
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, line := range strings.Split(s, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 3 {
+			continue
+		}
+		a, errA := strconv.Atoi(f[0]) // binary files show "-"
+		r, errR := strconv.Atoi(f[1])
+		if errA == nil {
+			added += a
+		}
+		if errR == nil {
+			removed += r
+		}
+	}
+	return added, removed, nil
+}
+
+// Merged reports whether the agent's work (base..branch) is already in
+// root's HEAD: its commits are ancestors of HEAD, or, after a cherry-pick or
+// squash merge gave them other ids, the whole patch base..branch is in HEAD's
+// tree (it reverse-applies cleanly). No agent commits counts as merged.
+func Merged(root, base, branch string) (bool, error) {
+	n, err := out(root, "rev-list", "--count", "HEAD.."+branch, "^"+base)
+	if err != nil {
+		return false, err
+	}
+	if n == "0" {
+		return true, nil
+	}
+	patch, err := run(root, nil, "diff", "--binary", base, branch)
+	if err != nil {
+		return false, err
+	}
+	if patch == "" {
+		return true, nil
+	}
+	tmp, err := os.CreateTemp("", "sirb-index-*")
+	if err != nil {
+		return false, err
+	}
+	tmp.Close()
+	defer os.Remove(tmp.Name())
+	env := []string{"GIT_INDEX_FILE=" + tmp.Name()}
+	if _, err := run(root, env, "read-tree", "HEAD"); err != nil {
+		return false, err
+	}
+	cmd := exec.Command("git", "apply", "--cached", "--check", "-R")
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), env...)
+	cmd.Stdin = strings.NewReader(patch)
+	return cmd.Run() == nil, nil
+}
+
+// Dirty reports whether the worktree has uncommitted changes, untracked
+// non-ignored files included.
+func Dirty(worktree string) (bool, error) {
+	s, err := out(worktree, "status", "--porcelain")
+	return s != "", err
+}
+
+// Merge applies only the agent's commits (base..branch) onto the branch
+// checked out in root, as individual commits or, with squash, one commit
+// "sirb: <branch>". It is all-or-nothing: it refuses up front when the index
+// has staged changes or a git operation (cherry-pick, revert, merge, rebase)
+// is in progress, and on any failure the branch tip, index and working
+// tree are restored. A conflict returns *ConflictError; any other git failure
+// is returned as is. If the rollback itself fails, the error says the repo
+// needs attention.
+func Merge(root, base, branch string, squash bool) error {
+	if op, err := inProgress(root); err != nil {
+		return err
+	} else if op != "" {
+		return fmt.Errorf("a git %s is in progress in %s; finish or abort it, then merge again", op, root)
+	}
+	n, err := out(root, "rev-list", "--count", base+".."+branch)
+	if err != nil {
+		return err
+	}
+	if n == "0" {
+		return nil
+	}
+	if _, err := run(root, nil, "diff", "--cached", "--quiet"); err == nil {
+		// index clean
+	} else if isExit1(err) {
+		return fmt.Errorf("you have staged changes in %s; commit or unstage them, then merge again", root)
+	} else {
+		return err
+	}
+	start, err := out(root, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+
+	args := []string{"cherry-pick"}
+	if squash {
+		args = append(args, "-n")
+	}
+	_, pickErr := run(root, nil, append(args, base+".."+branch)...)
+	if pickErr == nil && squash {
+		if _, err := run(root, nil, "diff", "--cached", "--quiet"); err == nil {
+			return nil // agent commits net to nothing
+		}
+		_, pickErr = run(root, nil, "commit", "-m", "sirb: "+branch)
+	}
+	if pickErr == nil {
+		return nil
+	}
+
+	files, filesErr := out(root, "diff", "--name-only", "--diff-filter=U")
+	if rbErr := rollback(root, start); rbErr != nil {
+		return fmt.Errorf("repository %s needs attention, merge failed (%v) and rollback failed: %w", root, pickErr, rbErr)
+	}
+	if filesErr == nil && files != "" {
+		return &ConflictError{Files: strings.Split(files, "\n")}
+	}
+	return pickErr
+}
+
+// inProgress names the git operation the user has under way in root
+// (cherry-pick, revert, merge, rebase), or "".
+func inProgress(root string) (string, error) {
+	for _, st := range []struct{ path, op string }{
+		{"CHERRY_PICK_HEAD", "cherry-pick"},
+		{"REVERT_HEAD", "revert"},
+		{"MERGE_HEAD", "merge"},
+		{"rebase-merge", "rebase"},
+		{"rebase-apply", "rebase"},
+		{"sequencer", "cherry-pick or revert"},
+	} {
+		p, err := out(root, "rev-parse", "--git-path", st.path)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(root, p)
+		}
+		if _, err := os.Stat(p); err == nil {
+			return st.op, nil
+		} else if !os.IsNotExist(err) {
+			return "", err
+		}
+	}
+	return "", nil
+}
+
+// rollback returns root to start with a clean index and verifies it.
+func rollback(root, start string) error {
+	run(root, nil, "cherry-pick", "--abort") // errors when nothing is in progress
+	if !restored(root, start) {
+		if _, err := run(root, nil, "reset", "--merge", start); err != nil {
+			return err
+		}
+		run(root, nil, "cherry-pick", "--quit")
+	}
+	if !restored(root, start) {
+		return errors.New("HEAD, index or cherry-pick state differs from before the merge")
+	}
+	return nil
+}
+
+func restored(root, start string) bool {
+	if h, err := out(root, "rev-parse", "HEAD"); err != nil || h != start {
+		return false
+	}
+	if _, err := run(root, nil, "diff", "--cached", "--quiet"); err != nil {
+		return false
+	}
+	if u, err := out(root, "diff", "--name-only", "--diff-filter=U"); err != nil || u != "" {
+		return false
+	}
+	if _, err := run(root, nil, "rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD"); err == nil {
+		return false
+	}
+	sp, err := out(root, "rev-parse", "--git-path", "sequencer")
+	if err != nil {
+		return false
+	}
+	if !filepath.IsAbs(sp) {
+		sp = filepath.Join(root, sp)
+	}
+	_, err = os.Stat(sp)
+	return os.IsNotExist(err)
+}
