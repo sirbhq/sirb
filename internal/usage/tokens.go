@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sync"
-	"time"
 )
 
 // Tokens is what one Agent CLI session has used.
@@ -36,35 +35,31 @@ func (t Tokens) Short() string {
 	}
 }
 
-// ClaudeDir is where Claude Code keeps its session transcripts; tests change it.
-var ClaudeDir = func() string {
+// ClaudeHome is Claude Code's config folder; tests change it.
+var ClaudeHome = func() string {
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".claude", "projects")
+	return filepath.Join(home, ".claude")
 }
 
 var notAlnum = regexp.MustCompile(`[^a-zA-Z0-9]`)
 
-// ClaudeTokens is the token use of the Claude Code session running in dir:
-// the transcript in dir's project folder written most recently, at or after
-// since (when the claude process started). ok is false when there is none.
-// ponytail: two claude sessions in the same folder can't be told apart; the
-// newer transcript wins. Sub-agent transcripts are not counted.
-func ClaudeTokens(dir string, since time.Time) (Tokens, bool) {
-	if real, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = real
-	}
-	files, _ := filepath.Glob(filepath.Join(ClaudeDir(), notAlnum.ReplaceAllString(dir, "-"), "*.jsonl"))
-	var best string
-	var bestAt time.Time
-	for _, f := range files {
-		if fi, err := os.Stat(f); err == nil && !fi.ModTime().Before(since) && fi.ModTime().After(bestAt) {
-			best, bestAt = f, fi.ModTime()
-		}
-	}
-	if best == "" {
+// ClaudeTokens is the token use of the session that the claude process pid
+// runs. Claude Code names it in ~/.claude/sessions/<pid>.json; ok is false
+// when that file or the transcript is missing.
+// ponytail: sub-agent transcripts are not counted.
+func ClaudeTokens(pid int) (Tokens, bool) {
+	b, err := os.ReadFile(filepath.Join(ClaudeHome(), "sessions", fmt.Sprintf("%d.json", pid)))
+	if err != nil {
 		return Tokens{}, false
 	}
-	return transcriptTokens(best)
+	var s struct {
+		SessionID string `json:"sessionId"`
+		Cwd       string `json:"cwd"`
+	}
+	if json.Unmarshal(b, &s) != nil || s.SessionID == "" || s.Cwd == "" || filepath.Base(s.SessionID) != s.SessionID {
+		return Tokens{}, false
+	}
+	return transcriptTokens(filepath.Join(ClaudeHome(), "projects", notAlnum.ReplaceAllString(s.Cwd, "-"), s.SessionID+".jsonl"))
 }
 
 type transcript struct {

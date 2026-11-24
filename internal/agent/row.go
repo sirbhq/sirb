@@ -1,8 +1,6 @@
 package agent
 
 import (
-	"time"
-
 	"github.com/sirbhq/sirb/internal/adapter"
 	"github.com/sirbhq/sirb/internal/gitx"
 	"github.com/sirbhq/sirb/internal/tmux"
@@ -40,7 +38,7 @@ type Probe struct {
 	PanePID  func(paneID string) (int, error)
 	Usage    func(pid int, worktree string) (usage.AgentUsage, error)
 	DiffStat func(root, base, branch string) (added, removed int, err error)
-	Tokens   func(panePID int, dir string) (usage.Tokens, bool)
+	Tokens   func(panePID int) (usage.Tokens, bool)
 }
 
 // NewProbe measures through tm, usage and gitx.
@@ -69,11 +67,8 @@ func (p Probe) BuildRow(r Record) Row {
 			row.CPU, row.Mem, row.Disk, row.Running, row.UsageOK = u.CPUPct, u.MemMB, u.DiskMB, pid > 0, true
 		}
 	}
-	if dir := r.Dir; p.Tokens != nil && pid > 0 && (r.CLI == "claude" || r.Detected == "claude") {
-		if dir == "" {
-			dir = r.Worktree
-		}
-		if t, ok := p.Tokens(pid, dir); ok {
+	if p.Tokens != nil && pid > 0 && (r.CLI == "claude" || r.Detected == "claude") {
+		if t, ok := p.Tokens(pid); ok {
 			row.Tokens = &t
 		}
 	}
@@ -85,21 +80,20 @@ func (p Probe) BuildRow(r Record) Row {
 	return row
 }
 
-// ClaudeTokens is the token use of the claude process under panePID, run in
-// dir: its session is the transcript written since that process started.
-func ClaudeTokens(panePID int, dir string) (usage.Tokens, bool) {
+// ClaudeTokens is the token use of the newest claude process under panePID.
+func ClaudeTokens(panePID int) (usage.Tokens, bool) {
 	ps, err := usage.Procs(panePID)
 	if err != nil {
 		return usage.Tokens{}, false
 	}
-	var since time.Time
+	var newest usage.Proc
 	for _, p := range ps {
-		if runs(p, "claude") && p.Started.After(since) {
-			since = p.Started
+		if runs(p, "claude") && p.Started.After(newest.Started) {
+			newest = p
 		}
 	}
-	if since.IsZero() {
+	if newest.Pid == 0 {
 		return usage.Tokens{}, false
 	}
-	return usage.ClaudeTokens(dir, since)
+	return usage.ClaudeTokens(newest.Pid)
 }

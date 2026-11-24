@@ -215,20 +215,16 @@ func TestShellRow(t *testing.T) {
 }
 
 func TestRowTokensOnlyForRunningClaude(t *testing.T) {
-	var gotDir string
 	p := Probe{
 		PanePID: func(string) (int, error) { return 42, nil },
-		Tokens: func(pid int, dir string) (usage.Tokens, bool) {
-			gotDir = dir
-			return usage.Tokens{Out: 7}, pid == 42
-		},
+		Tokens:  func(pid int) (usage.Tokens, bool) { return usage.Tokens{Out: 7}, pid == 42 },
 	}
 	tab := Record{Workspace: Tabs, Name: "shell", CLI: Shell, Detected: "claude", Dir: "/w", PaneID: "%1", State: Working}
-	if row := p.BuildRow(tab); row.Tokens == nil || row.Tokens.Out != 7 || gotDir != "/w" {
-		t.Fatalf("claude tab: tokens %v, dir %q", row.Tokens, gotDir)
+	if row := p.BuildRow(tab); row.Tokens == nil || row.Tokens.Out != 7 {
+		t.Fatalf("claude tab: tokens %v", row.Tokens)
 	}
-	if row := p.BuildRow(Record{Workspace: "ws", Name: "a", CLI: "claude", Worktree: "/wt", PaneID: "%2", State: Working}); row.Tokens == nil || gotDir != "/wt" {
-		t.Fatalf("claude Agent: tokens %v, dir %q", row.Tokens, gotDir)
+	if row := p.BuildRow(Record{Workspace: "ws", Name: "a", CLI: "claude", Worktree: "/wt", PaneID: "%2", State: Working}); row.Tokens == nil {
+		t.Fatalf("claude Agent: tokens %v", row.Tokens)
 	}
 	tab.Detected = ""
 	if row := p.BuildRow(tab); row.Tokens != nil {
