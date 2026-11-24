@@ -28,4 +28,10 @@ func TestHookBinaryIsSilentAndExitsZero(t *testing.T) {
 	if err != nil || !strings.Contains(string(log), "SIRB_AGENT is not set") {
 		t.Fatalf("hook.log = %q, %v", log, err)
 	}
+	// Not even without a home directory.
+	c = exec.Command(bin, "hook", "done")
+	c.Env = append(os.Environ(), "SIRB_HOME=", "HOME=", "SIRB_AGENT=x/y")
+	if out, err := c.CombinedOutput(); err != nil || len(out) != 0 {
+		t.Fatalf("no home: %v, %q", err, out)
+	}
 }

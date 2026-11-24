@@ -46,3 +46,11 @@ func TestNewRejectsRemote(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestNoHomeDirectory(t *testing.T) {
+	t.Setenv("SIRB_HOME", "")
+	t.Setenv("HOME", "")
+	if _, err := runErr(t, "ls"); err == nil || err.Error() != "cannot determine home directory; set SIRB_HOME" {
+		t.Fatalf("err = %v", err)
+	}
+}

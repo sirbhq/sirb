@@ -90,11 +90,12 @@ func shellQuote(s string) string {
 }
 
 // checkRules rejects Permission Rules that can't be translated safely: empty
-// ones, and ones with "(" or ")", which would break Claude's Bash(...) syntax.
+// ones, ones with "(" or ")", which would break Claude's Bash(...) syntax, and
+// ones with "*" or "?", which OpenCode and Gemini would read as wildcards.
 func checkRules(allow []string) error {
 	for _, r := range allow {
-		if strings.TrimSpace(r) == "" || strings.ContainsAny(r, "()") {
-			return fmt.Errorf("permission rule %q is not allowed: it must be a non-empty command prefix without \"(\" or \")\"", r)
+		if strings.TrimSpace(r) == "" || strings.ContainsAny(r, "()*?") {
+			return fmt.Errorf("permission rule %q is not allowed: it must be a non-empty command prefix without \"(\", \")\", \"*\" or \"?\"", r)
 		}
 	}
 	return nil

@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"github.com/sirbhq/sirb/internal/config"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -15,6 +16,9 @@ var root = &cobra.Command{
 	Short:         "Run many AI coding agents on your laptop",
 	SilenceUsage:  true,
 	SilenceErrors: false,
+	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+		return config.CheckHome()
+	},
 }
 
 func init() {

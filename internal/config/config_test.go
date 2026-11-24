@@ -99,3 +99,26 @@ func TestHomeEnv(t *testing.T) {
 		t.Errorf("AgentDir = %s", got)
 	}
 }
+
+// Without SIRB_HOME and a home directory, sirb must not fall back to the
+// current directory.
+func TestHomeUnknown(t *testing.T) {
+	t.Setenv("SIRB_HOME", "")
+	t.Setenv("HOME", "")
+	wd, _ := os.Getwd()
+	t.Cleanup(func() { os.Chdir(wd) })
+	os.Chdir(t.TempDir())
+	if err := CheckHome(); err == nil || err.Error() != "cannot determine home directory; set SIRB_HOME" {
+		t.Fatalf("CheckHome = %v", err)
+	}
+	if err := os.MkdirAll(Home(), 0o700); err == nil {
+		t.Fatalf("created %q", Home())
+	}
+	if _, err := os.Stat(".sirb"); err == nil {
+		t.Fatal(".sirb created in the current directory")
+	}
+	t.Setenv("SIRB_HOME", "/x")
+	if err := CheckHome(); err != nil || Home() != "/x" {
+		t.Fatalf("with SIRB_HOME: %q, %v", Home(), err)
+	}
+}

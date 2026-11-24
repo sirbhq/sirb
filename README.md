@@ -26,18 +26,18 @@ sirb new claude "fix the login bug"  # start an Agent in its own Worktree, in th
 sirb                                 # open the dashboard
 ```
 
-Without the dashboard, everything is a plain command. Add `--json` to any of them for scripts:
+Without the dashboard, everything is a plain command. For scripts, `--json` works on the commands that print a result (`ls`, `fleet`, `auth ls`, `new`, `diff`, `merge`, `stop`, `resume`, `rm`, `version`); `attach`, `overview` and the dashboard are interactive:
 
 | Command | What it does |
 | --- | --- |
 | `sirb new <cli> "<task>"` | Start an Agent (`--name`, `--force` to start even when the laptop is Full) |
 | `sirb ls` | List Agents and their Agent State |
 | `sirb attach <agent>` | Open the Agent's tmux window |
-| `sirb diff <agent>` | Show what the Agent changed, in `$PAGER` |
-| `sirb merge <agent>` | Merge the Agent's Result Branch (`sirb/<agent>`) into your current branch (`--squash`) |
+| `sirb diff <agent>` | Show the Agent's changes, in `$PAGER`; sirb commits the Agent's Worktree first, so edits it has not committed yet are included |
+| `sirb merge <agent>` | Merge the Agent's Result Branch (`sirb/<agent>`) into your current branch (`--squash`); sirb commits the Worktree first. Refuses while a git cherry-pick, revert, merge or rebase is in progress |
 | `sirb stop <agent>` | Stop an Agent, keeping its Worktree and work |
 | `sirb resume <agent>` | Restart a stopped Agent in its Worktree |
-| `sirb rm <agent>` | Stop an Agent and delete its Worktree; the branch is kept (`--delete-branch` removes it too) |
+| `sirb rm <agent>` | Stop an Agent and delete its Worktree; the branch is kept (`--delete-branch` removes it too, but refuses while the branch has work not merged into your current branch; `--force` overrides) |
 | `sirb fleet` | Show the laptop's load and whether it is Full |
 | `sirb auth add\|ls\|rm <cli>` | Manage Provider Logins |
 | `sirb overview` | Full-screen table of every Agent |
@@ -71,6 +71,8 @@ extra_files = [".env.local"]          # opt-in, empty by default
 [permissions]
 allow = ["pnpm test", "pnpm lint", "git commit"]
 ```
+
+Each `allow` rule is a command prefix: no `(`, `)`, `*` or `?`.
 
 Global settings live in `~/.config/sirb/config.toml` (or `$XDG_CONFIG_HOME/sirb/config.toml`): the thresholds at which the laptop counts as Full and the Headroom to keep free.
 

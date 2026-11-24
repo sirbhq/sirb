@@ -252,7 +252,7 @@ func TestOpenCodePrepare(t *testing.T) {
 func TestRejectsBadRules(t *testing.T) {
 	for _, name := range []string{"claude", "codex", "gemini", "opencode"} {
 		a, _ := Get(name)
-		for _, rule := range []string{"rm (x)", " "} {
+		for _, rule := range []string{"rm (x)", " ", "rm *", "ls ?"} {
 			_, _, err := a.Prepare(t.TempDir(), []string{"pnpm test", rule}, "/x/sirb")
 			if err == nil || !strings.Contains(err.Error(), strconv.Quote(rule)) {
 				t.Errorf("%s.Prepare(%q) err = %v, want one naming the rule", name, rule, err)

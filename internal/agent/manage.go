@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sirbhq/sirb/internal/gitx"
@@ -48,28 +50,46 @@ func Resolve(nameOrID string) (Record, error) {
 	return Record{}, fmt.Errorf("%s is ambiguous: use one of %s", nameOrID, strings.Join(ids, ", "))
 }
 
-// Stop kills the Agent's pane, commits its Worktree ("sirb: <name> stopped")
-// and marks it stopped. Stopping a stopped Agent does nothing. If the commit
-// fails the Agent is still stopped (its pane is gone) and the error returned.
+// exitWait is how long Stop waits for the CLI to exit after its pane is
+// killed, so work it saves on the way out is in the commit.
+const exitWait = 2 * time.Second
+
+// Stop kills the Agent's pane, waits up to exitWait for the CLI's processes
+// to exit, commits its Worktree ("sirb: <name> stopped") and marks it
+// stopped. Stopping a stopped Agent only drops its dead pane, if one is left.
+// If the commit fails the Agent is still stopped (its pane is gone) and the
+// error returned.
 func Stop(c *tmux.Client, id string) error {
 	rec, err := Load(id)
 	if err != nil {
 		return err
 	}
-	if rec.State == Stopped {
-		return nil
-	}
+	var pane tmux.PaneInfo
+	var hasPane bool
 	if rec.PaneID != "" {
 		panes, err := c.Panes()
 		if err != nil {
 			return err
 		}
-		// Kill only this Agent's pane: a reused pane id is someone else's.
-		if p, ok := panes[rec.PaneID]; ok && p.Agent == id {
-			if err := c.Kill(rec.PaneID); err != nil {
-				return err
-			}
+		// Only this Agent's pane: a reused pane id is someone else's.
+		p, ok := panes[rec.PaneID]
+		pane, hasPane = p, ok && p.Agent == id
+	}
+	if rec.State == Stopped {
+		if hasPane && pane.Dead {
+			return c.Kill(rec.PaneID)
 		}
+		return nil
+	}
+	if hasPane {
+		var procs []int
+		if pid, err := c.PanePID(rec.PaneID); err == nil && !pane.Dead {
+			procs = processTree(pid)
+		}
+		if err := c.Kill(rec.PaneID); err != nil {
+			return err
+		}
+		waitExit(procs, exitWait)
 	}
 	_, commitErr := gitx.CommitAll(rec.Worktree, "sirb: "+rec.Name+" stopped")
 	if err := Update(id, func(r *Record) {
@@ -82,6 +102,30 @@ func Stop(c *tmux.Client, id string) error {
 		return fmt.Errorf("commit %s: %w", id, commitErr)
 	}
 	return nil
+}
+
+// processTree returns pid and every process below it.
+func processTree(pid int) []int {
+	all := []int{pid}
+	for i := 0; i < len(all); i++ {
+		out, _ := exec.Command("pgrep", "-P", strconv.Itoa(all[i])).Output()
+		for _, f := range strings.Fields(string(out)) {
+			if n, err := strconv.Atoi(f); err == nil {
+				all = append(all, n)
+			}
+		}
+	}
+	return all
+}
+
+// waitExit polls until none of pids is alive, or timeout.
+func waitExit(pids []int, timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	for _, pid := range pids {
+		for syscall.Kill(pid, 0) == nil && time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
 }
 
 // Resume reopens a stopped Agent's window in its same Worktree; the CLI

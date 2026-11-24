@@ -20,6 +20,8 @@ func init() {
 		// Agent CLIs run this; it must print nothing and never fail, so no
 		// flag (or -h) is parsed and panics are swallowed.
 		DisableFlagParsing: true,
+		// Skips root's home check: no home directory is just a lost event.
+		PersistentPreRun: func(*cobra.Command, []string) {},
 		Run: func(cmd *cobra.Command, args []string) {
 			defer func() {
 				if p := recover(); p != nil {

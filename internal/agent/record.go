@@ -51,9 +51,11 @@ type Record struct {
 // ID is the Agent's "<workspace>/<name>".
 func (r Record) ID() string { return r.Workspace + "/" + r.Name }
 
+// splitID splits "<workspace>/<name>"; both parts must be names (nameRe), so
+// an id never points outside sirb's agents directory.
 func splitID(id string) (ws, name string, err error) {
 	ws, name, ok := strings.Cut(id, "/")
-	if !ok || ws == "" || name == "" || strings.Contains(name, "/") {
+	if !ok || !nameRe.MatchString(ws) || !nameRe.MatchString(name) {
 		return "", "", fmt.Errorf("bad agent id %q (want <workspace>/<name>)", id)
 	}
 	return ws, name, nil

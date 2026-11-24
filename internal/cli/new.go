@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/sirbhq/sirb/internal/agent"
 	"github.com/sirbhq/sirb/internal/dash"
@@ -45,12 +46,15 @@ func runNew(cmd *cobra.Command, args []string) error {
 	return err
 }
 
+// sirbBinary is the sirb the Agent's window runs. Tests replace it.
+var sirbBinary = agent.SirbBinary
+
 // startAgent starts one Agent from dir and prints the result.
 func startAgent(cmd *cobra.Command, dir, cli, task string) (agent.Record, error) {
 	name, _ := cmd.Flags().GetString("name")
 	force, _ := cmd.Flags().GetBool("force")
 	asJSON, _ := cmd.Flags().GetBool("json")
-	sirb, err := agent.SirbBinary()
+	sirb, err := sirbBinary()
 	if err != nil {
 		return agent.Record{}, err
 	}
@@ -104,6 +108,18 @@ func newPrompted(cmd *cobra.Command) error {
 		return errors.New("no task given")
 	}
 	rec, err := startAgent(cmd, dir, cli, task)
+	var full *agent.FullError
+	if errors.As(err, &full) {
+		ans, rerr := readLine(cmd, in, fmt.Sprintf("laptop is Full (%s). Start anyway? [y/N] ", full.Why))
+		if rerr != nil {
+			return rerr
+		}
+		if strings.ToLower(ans) != "y" {
+			return errors.New("not started")
+		}
+		cmd.Flags().Set("force", "true")
+		rec, err = startAgent(cmd, dir, cli, task)
+	}
 	if err != nil {
 		return err
 	}

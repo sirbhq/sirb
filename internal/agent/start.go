@@ -32,6 +32,14 @@ var localFull = func() (bool, string, error) {
 	return full, why, nil
 }
 
+// FullError is Start refusing because the laptop is Full; Why says which
+// limit is reached.
+type FullError struct{ Why string }
+
+func (e *FullError) Error() string {
+	return fmt.Sprintf("laptop is Full (%s); stop an agent or use --force", e.Why)
+}
+
 // StartOpts describes one new Agent.
 type StartOpts struct {
 	Dir   string // any directory inside the Workspace
@@ -85,7 +93,7 @@ func Start(o StartOpts) (rec Record, err error) {
 			return Record{}, err
 		}
 		if full {
-			return Record{}, fmt.Errorf("laptop is Full (%s); stop an agent or use --force", why)
+			return Record{}, &FullError{Why: why}
 		}
 	}
 	sirb := o.SirbPath

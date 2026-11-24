@@ -22,6 +22,8 @@ func init() { sirbBinary = func() (string, error) { return sirbBin, nil } }
 func TestResumeRelaunchesInSameWorktree(t *testing.T) {
 	gitIdentity(t)
 	e := newEnv(t)
+	// No `sirb hook done` here: its commit would race the stop commit.
+	writeFile(t, filepath.Join(filepath.Dir(mustLook(t, "claude")), "claude"), "#!/bin/sh\necho \"ARGV: $0 $*\"\necho TOKENLEN\nsleep 60\n", 0o755)
 	r := e.start(t, "x")
 	e.waitCapture(t, r, "TOKENLEN")
 	writeFile(t, filepath.Join(r.Worktree, "new.txt"), "hi\n", 0o644)
@@ -211,5 +213,50 @@ func TestWatcherStoppedCommits(t *testing.T) {
 	}
 	if msg := sh(t, r.Worktree, "git", "log", "-1", "--format=%s", "sirb/x"); msg != "sirb: x stopped" {
 		t.Fatalf("last commit = %q", msg)
+	}
+}
+
+// A CLI that saves its work on its way out (on SIGHUP) must have that work
+// in the stop commit.
+func TestStopWaitsForCLIToExit(t *testing.T) {
+	gitIdentity(t)
+	e := newEnv(t)
+	bin := filepath.Dir(mustLook(t, "claude"))
+	writeFile(t, filepath.Join(bin, "claude"), "#!/bin/sh\ntrap 'sleep 0.5; echo late > late.txt; exit 0' HUP\necho READY\nwhile :; do sleep 0.1; done\n", 0o755)
+	r := e.start(t, "x")
+	e.waitCapture(t, r, "READY")
+	if err := Stop(e.tm, r.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if got := sh(t, e.root, "git", "show", "sirb/x:late.txt"); got != "late" {
+		t.Fatalf("late.txt = %q", got)
+	}
+}
+
+// Stopping a stopped Agent whose CLI exited by itself drops its dead pane.
+func TestStopStoppedDropsDeadPane(t *testing.T) {
+	e := newEnv(t)
+	r := e.start(t, "x")
+	if _, err := e.tm.Run("respawn-pane", "-k", "-t", r.PaneID, "true"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if p, _ := e.tm.Panes(); p[r.PaneID].Dead {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("pane never died")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err := Update(r.ID(), func(rec *Record) { rec.State = Stopped }); err != nil {
+		t.Fatal(err)
+	}
+	if err := Stop(e.tm, r.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := e.tm.Panes(); func() bool { _, ok := p[r.PaneID]; return ok }() {
+		t.Fatal("dead pane still there")
 	}
 }

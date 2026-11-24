@@ -103,3 +103,21 @@ func TestListSkipsVanishedAndNamesCorrupt(t *testing.T) {
 		t.Fatalf("List err = %v, want it to name %s", err, bad)
 	}
 }
+
+// An id must never reach outside $SIRB_HOME/agents/<workspace>/.
+func TestBadIDRejected(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("SIRB_HOME", home)
+	os.WriteFile(filepath.Join(home, "dash.json"), []byte(`{}`), 0o600)
+	for _, id := range []string{"../dash", "ws/..", "../..", "ws/.x", "Ws/x", "ws/-x"} {
+		if _, err := Load(id); err == nil || !strings.Contains(err.Error(), "bad agent id") {
+			t.Errorf("Load(%q) err = %v", id, err)
+		}
+		if err := Delete(id); err == nil || !strings.Contains(err.Error(), "bad agent id") {
+			t.Errorf("Delete(%q) err = %v", id, err)
+		}
+	}
+	if err := Save(Record{Workspace: "..", Name: "dash"}); err == nil {
+		t.Error("Save with workspace .. succeeded")
+	}
+}
