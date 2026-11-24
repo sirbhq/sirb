@@ -94,6 +94,7 @@ func Stop(c *tmux.Client, id string) error {
 	_, commitErr := gitx.CommitAll(rec.Worktree, "sirb: "+rec.Name+" stopped")
 	if err := Update(id, func(r *Record) {
 		r.State = Stopped
+		r.Detected = ""
 		r.UpdatedAt = time.Now()
 	}); err != nil {
 		return errors.Join(commitErr, err)

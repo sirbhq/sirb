@@ -114,6 +114,10 @@ type screenState struct {
 // and when it last changed.
 type Watcher struct {
 	seen map[string]screenState
+	// gone counts consecutive passes that found no Agent CLI in a shell tab
+	// whose record still has one: a single empty process listing (gopsutil
+	// returns none on a transient error) must not flip the tab to idle.
+	gone map[string]int
 	// beforeUpdate, when set, runs between reading the records and writing a
 	// State change. Tests use it to race the watcher.
 	beforeUpdate func(id string)
@@ -189,6 +193,16 @@ func (w *Watcher) observeOne(c *tmux.Client, panes map[string]tmux.PaneInfo, r R
 		found, err := w.detect(c, r)
 		if err != nil {
 			return wrap(err)
+		}
+		if found != "" || r.Detected == "" {
+			delete(w.gone, r.ID())
+		} else {
+			if w.gone == nil {
+				w.gone = map[string]int{}
+			}
+			if w.gone[r.ID()]++; w.gone[r.ID()] < 2 {
+				found = r.Detected // wait for a second empty pass
+			}
 		}
 		if found != r.Detected {
 			if err := wrap(w.redetect(r, found, change)); err != nil || found == "" {

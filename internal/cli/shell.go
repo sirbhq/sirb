@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/sirbhq/sirb/internal/agent"
 	"github.com/sirbhq/sirb/internal/dash"
@@ -36,7 +37,7 @@ func runShell(cmd *cobra.Command, args []string) error {
 		if terr != nil {
 			return err
 		}
-		if _, terr := tm.Run("display-message", "sirb: "+err.Error()); terr != nil {
+		if _, terr := tm.Run("display-message", "sirb: "+strings.ReplaceAll(err.Error(), "#", "##")); terr != nil {
 			return err
 		}
 		return nil
