@@ -1,8 +1,8 @@
-  AGENT      TITLE              WORKSPACE  MACHINE  STATE      CPU  MEM   DISK   SUB  RESULT BRANCH (+a −r)
-› fix-login  –                  shop-api   laptop   ! blocked  14%  812M  340M   3    sirb/fix-login +140 −22
-  docs       –                  website    laptop   ✓ done     2%   410M  95M    –    sirb/docs +12 −3
-  refactor   –                  shop-api   laptop   ■ stopped  -    -     1200M  0    sirb/refactor ?
-  flaky      –                  shop-api   laptop   ▶ working  ?    ?     ?      –    sirb/flaky ?
-  shell      Fix the login bug  weno       laptop   ▶ working  5%   300M  0M     –    –
+  AGENT      TITLE              WORKSPACE  MACHINE  STATE      CPU  MEM   TOKENS  DISK   SUB  RESULT BRANCH (+a −r)
+› fix-login  –                  shop-api   laptop   ! blocked  14%  812M  –       340M   3    sirb/fix-login +140 −22
+  docs       –                  website    laptop   ✓ done     2%   410M  –       95M    –    sirb/docs +12 −3
+  refactor   –                  shop-api   laptop   ■ stopped  -    -     –       1200M  0    sirb/refactor ?
+  flaky      –                  shop-api   laptop   ▶ working  ?    ?     –       ?      –    sirb/flaky ?
+  shell      Fix the login bug  weno       laptop   ▶ working  5%   300M  41k     0M     –    –
 
   ↑↓ move · enter show · q close

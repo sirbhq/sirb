@@ -50,7 +50,10 @@ func loaded(t *testing.T, a Actions) Sidebar {
 	t.Helper()
 	m := NewSidebar(a)
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 34, Height: 30})
-	use := map[string]string{"shop-api/refactor": "52% 266M", "tabs/shell-2": "3% 1.2G", "website/shell": "8% 300M"}
+	use := map[string]string{
+		"shop-api/refactor": usageLine(agent.Row{Running: true, UsageOK: true, CPU: 5, Mem: 266}),
+		"tabs/shell-2":      usageLine(agent.Row{Running: true, UsageOK: true, CPU: 3, Mem: 1229, Tokens: &usage.Tokens{In: 3, Out: 40_000, CacheRead: 1_160_000}}),
+	}
 	m, _ = step(t, m, dataMsg{recs: fleet(), use: use, mach: usage.MachineStatus{Name: "laptop", MemPct: 78, CPUPct: 41, DiskPct: 85}})
 	return m
 }
@@ -75,7 +78,7 @@ func TestSidebarRender(t *testing.T) {
 		t.Fatalf("want the shop-api header, then the blocked row, then the working row:\n%s", got)
 	}
 	// A title replaces the detected CLI, cut to the sidebar's width.
-	if !strings.Contains(got, "▶ shell · Fix the log…") || strings.Contains(got, "▶ shell · claude") {
+	if !strings.Contains(got, "▶ shell · Fix the login bug") || strings.Contains(got, "▶ shell · claude") {
 		t.Fatalf("want the shell tab as \"shell · Fix the login bug\", cut:\n%s", got)
 	}
 	if !strings.Contains(got, "✓ docs · SOC2") {
@@ -182,8 +185,9 @@ func TestSidebarRowAt(t *testing.T) {
 	m := loaded(t, Actions{})
 	// The golden: WORKSPACES, ▾ shop-api, fix-login, refactor, shell, ▾ weno,
 	// shell-2, ▾ website, docs, shell, then the fleet.
-	want := map[int]string{0: "", 1: "", 2: "shop-api/fix-login", 3: "shop-api/refactor", 4: "tabs/shell", 5: "",
-		6: "tabs/shell-2", 7: "", 8: "website/docs", 9: "website/shell", 10: "", 12: "", -1: ""}
+	// refactor and shell-2 have a usage line under them, which selects them too.
+	want := map[int]string{0: "", 1: "", 2: "shop-api/fix-login", 3: "shop-api/refactor", 4: "shop-api/refactor", 5: "tabs/shell", 6: "",
+		7: "tabs/shell-2", 8: "tabs/shell-2", 9: "", 10: "website/docs", 11: "website/shell", 12: "", 14: "", -1: ""}
 	lines := strings.Split(m.View(), "\n")
 	for y, id := range want {
 		got := ""
@@ -193,7 +197,7 @@ func TestSidebarRowAt(t *testing.T) {
 		if got != id {
 			t.Errorf("rowAt(%d) = %q, want %q", y, got, id)
 		}
-		if id != "" && !strings.Contains(lines[y], m.recs[m.rowAt(y)].Name) {
+		if id != "" && !strings.Contains(lines[y], m.recs[m.rowAt(y)].Name) && !strings.Contains(lines[y], "cpu") {
 			t.Errorf("line %d %q is not %s", y, lines[y], id)
 		}
 	}
@@ -223,14 +227,14 @@ func TestSidebarMouse(t *testing.T) {
 			}
 		}
 	}
-	click(tea.MouseButtonLeft, tea.MouseActionPress, 5, 6)      // shell-2: select and show
-	click(tea.MouseButtonLeft, tea.MouseActionRelease, 5, 6)    // ignored
-	click(tea.MouseButtonRight, tea.MouseActionPress, 3, 8)     // docs: select, then the menu
-	click(tea.MouseButtonRight, tea.MouseActionPress, 3, 8)     // already selected: just the menu
-	click(tea.MouseButtonLeft, tea.MouseActionPress, 5, 7)      // a Workspace line: nothing
+	click(tea.MouseButtonLeft, tea.MouseActionPress, 5, 8)      // shell-2 (its usage line): select and show
+	click(tea.MouseButtonLeft, tea.MouseActionRelease, 5, 8)    // ignored
+	click(tea.MouseButtonRight, tea.MouseActionPress, 3, 10)    // docs: select, then the menu
+	click(tea.MouseButtonRight, tea.MouseActionPress, 3, 10)    // already selected: just the menu
+	click(tea.MouseButtonLeft, tea.MouseActionPress, 5, 9)      // a Workspace line: nothing
 	click(tea.MouseButtonWheelDown, tea.MouseActionPress, 5, 2) // not a click
 	click(tea.MouseButtonRight, tea.MouseActionPress, 1, 20)    // empty area: the menu for no row
-	want := []string{"select tabs/shell-2", "show tabs/shell-2", "select website/docs", "menu website/docs 3 8", "menu website/docs 3 8", "menu  1 20"}
+	want := []string{"select tabs/shell-2", "show tabs/shell-2", "select website/docs", "menu website/docs 3 10", "menu website/docs 3 10", "menu  1 20"}
 	if strings.Join(calls, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("calls =\n%s\nwant\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))
 	}

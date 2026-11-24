@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/sirbhq/sirb/internal/agent"
+	"github.com/sirbhq/sirb/internal/usage"
 )
 
 func overviewRows() []agent.Row {
@@ -23,7 +24,7 @@ func overviewRows() []agent.Row {
 			UsageOK: true, Disk: 1200, CountsSubs: true, Branch: "sirb/refactor"},
 		{ID: "shop-api/flaky", Agent: "flaky", Workspace: "shop-api", CLI: "gemini", Machine: "laptop", State: "working",
 			Branch: "sirb/flaky"},
-		{ID: "tabs/shell", Agent: "shell", Title: "Fix the login bug", Workspace: "weno", CLI: "shell", Detected: "claude", Machine: "laptop", State: "working",
+		{ID: "tabs/shell", Agent: "shell", Title: "Fix the login bug", Workspace: "weno", CLI: "shell", Detected: "claude", Machine: "laptop", State: "working", Tokens: &usage.Tokens{Out: 41_000},
 			Running: true, UsageOK: true, CPU: 5, Mem: 300},
 	}
 }

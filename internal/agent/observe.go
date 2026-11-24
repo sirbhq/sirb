@@ -282,18 +282,26 @@ var detectOrder = []string{"claude", "codex", "gemini", "opencode"}
 func detectCLI(ps []usage.Proc) string {
 	for _, cli := range detectOrder {
 		for _, p := range ps {
-			names := []string{p.Name}
-			for i := 0; i < len(p.Args) && i < 2; i++ {
-				names = append(names, p.Args[i])
-			}
-			for _, n := range names {
-				if n != "" && filepath.Base(n) == cli {
-					return cli
-				}
+			if runs(p, cli) {
+				return cli
 			}
 		}
 	}
 	return ""
+}
+
+// runs reports whether process p is the Agent CLI cli.
+func runs(p usage.Proc, cli string) bool {
+	names := []string{p.Name}
+	for i := 0; i < len(p.Args) && i < 2; i++ {
+		names = append(names, p.Args[i])
+	}
+	for _, n := range names {
+		if n != "" && filepath.Base(n) == cli {
+			return true
+		}
+	}
+	return false
 }
 
 // detect returns the Agent CLI running in shell tab r's pane, or "".

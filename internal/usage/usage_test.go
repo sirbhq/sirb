@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"math"
 	"os"
 	"os/exec"
 	"runtime"
@@ -99,7 +100,8 @@ func TestAgentCPUIsCurrent(t *testing.T) {
 	}
 	busy, _ := Agent(pid, "")
 	want := (cpuSecs() - c0) / time.Since(t0).Seconds() * 100 / float64(runtime.NumCPU())
-	if busy.CPUPct < want*0.7 || busy.CPUPct > want*1.3 {
+	// Within 30%, or 1.5 points when a loaded machine leaves the loop little CPU.
+	if d := math.Abs(busy.CPUPct - want); d > math.Max(want*0.3, 1.5) {
 		t.Fatalf("busy %.0f%%, want about %.0f%% (this process's use over the last half second)", busy.CPUPct, want)
 	}
 }

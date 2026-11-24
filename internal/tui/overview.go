@@ -129,7 +129,7 @@ func (m Overview) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-var overviewHeader = []string{"AGENT", "TITLE", "WORKSPACE", "MACHINE", "STATE", "CPU", "MEM", "DISK", "SUB", "RESULT BRANCH (+a −r)"}
+var overviewHeader = []string{"AGENT", "TITLE", "WORKSPACE", "MACHINE", "STATE", "CPU", "MEM", "TOKENS", "DISK", "SUB", "RESULT BRANCH (+a −r)"}
 
 // cells is a row's columns. A measurement that failed shows as "?", and
 // CPU and MEM of an Agent with no process as "-".
@@ -141,6 +141,10 @@ func cells(r agent.Row) []string {
 		if r.Running {
 			cpu, mem = fmt.Sprintf("%.0f%%", r.CPU), fmt.Sprintf("%dM", r.Mem)
 		}
+	}
+	tok := "–"
+	if r.Tokens != nil {
+		tok = r.Tokens.Short()
 	}
 	sub := "–"
 	if r.CountsSubs {
@@ -156,7 +160,7 @@ func cells(r agent.Row) []string {
 	if title == "" {
 		title = "–"
 	}
-	return []string{r.Agent, title, r.Workspace, r.Machine, symbol(agent.State(r.State)) + " " + r.State, cpu, mem, disk, sub, branch}
+	return []string{r.Agent, title, r.Workspace, r.Machine, symbol(agent.State(r.State)) + " " + r.State, cpu, mem, tok, disk, sub, branch}
 }
 
 // pad left-aligns s in w columns.

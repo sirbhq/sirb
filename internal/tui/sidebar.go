@@ -18,9 +18,8 @@ import (
 type Actions struct {
 	Load    func() ([]agent.Record, error)
 	Machine func() (usage.MachineStatus, error)
-	// Usage is what a running Agent's processes use now; ok is false when
-	// it has no live process.
-	Usage  func(r agent.Record) (cpuPct float64, memMB int, ok bool)
+	// Usage measures r: CPU, memory and tokens of its running processes.
+	Usage  func(r agent.Record) agent.Row
 	Show   func(id string) error // enter
 	Stop   func(id string) error // x
 	Resume func(id string) error // r
@@ -39,7 +38,7 @@ type Actions struct {
 type Sidebar struct {
 	act    Actions
 	recs   []agent.Record
-	use    map[string]string // ID → "52% 266M"
+	use    map[string]string // ID → "4% cpu · 266M · 1.2M tokens", for running Agents
 	mach   usage.MachineStatus
 	machOK bool
 	cursor int
@@ -76,8 +75,8 @@ func (m Sidebar) refresh() tea.Cmd {
 		if use != nil {
 			d.use = map[string]string{}
 			for _, r := range d.recs {
-				if cpu, mem, ok := use(r); ok {
-					d.use[r.ID()] = fmt.Sprintf("%.0f%% %s", cpu, memSize(mem))
+				if s := usageLine(use(r)); s != "" {
+					d.use[r.ID()] = s
 				}
 			}
 		}
@@ -219,10 +218,14 @@ func (m Sidebar) rowAt(y int) int {
 		line++ // the Workspace line
 		g := m.recs[i].Group()
 		for ; i < len(m.recs) && m.recs[i].Group() == g; i++ {
-			if line == y {
+			n := 1
+			if m.use[m.recs[i].ID()] != "" {
+				n = 2 // the usage line under the row
+			}
+			if y >= line && y < line+n {
 				return i
 			}
-			line++
+			line += n
 		}
 	}
 	return -1
@@ -277,6 +280,18 @@ func (m Sidebar) line(left, right string) string {
 	return strings.TrimRight(" "+left+strings.Repeat(" ", gap)+right, " ")
 }
 
+// usageLine is a running Agent's "4% cpu · 266M · 1.2M tokens", or "".
+func usageLine(r agent.Row) string {
+	if !r.Running || !r.UsageOK {
+		return ""
+	}
+	s := fmt.Sprintf("%.0f%% cpu · %s", r.CPU, memSize(r.Mem))
+	if r.Tokens != nil {
+		s += " · " + r.Tokens.Short() + " tokens"
+	}
+	return s
+}
+
 // memSize is mb as 266M or 1.2G.
 func memSize(mb int) string {
 	if mb < 1024 {
@@ -324,7 +339,10 @@ func (m Sidebar) View() string {
 			if k == m.cursor {
 				mark, name = styleSelected.Render("› "), styleSelected.Render(name)
 			}
-			b = append(b, m.line(mark+stateStyle(r.State).Render(symbol(r.State))+" "+name, styleDim.Render(m.use[r.ID()])))
+			b = append(b, m.line(mark+stateStyle(r.State).Render(symbol(r.State))+" "+name, ""))
+			if u := m.use[r.ID()]; u != "" {
+				b = append(b, m.line("    "+styleDim.Render(u), ""))
+			}
 		}
 		i = j
 	}

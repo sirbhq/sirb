@@ -1,13 +1,15 @@
  WORKSPACES
  ▾ shop-api                   ! 1
  › ! fix-login
-   ▶ refactor            52% 266M
+   ▶ refactor
+     5% cpu · 266M
    · shell · shell
  ▾ weno                       ▶ 1
-   ▶ shell-2 · claude     3% 1.2G
+   ▶ shell-2 · claude
+     3% cpu · 1.2G · 1.2M tokens
  ▾ website                    ▶ 1
    ✓ docs · SOC2
-   ▶ shell · Fix the log… 8% 300M
+   ▶ shell · Fix the login bug
 
  FLEET
  laptop

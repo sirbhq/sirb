@@ -34,7 +34,7 @@ func runLs(cmd *cobra.Command, args []string) error {
 	}
 	var b strings.Builder
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "AGENT\tTITLE\tWORKSPACE\tCLI\tMACHINE\tSTATE\tCPU\tMEM\tDISK\tSUB\tBRANCH")
+	fmt.Fprintln(tw, "AGENT\tTITLE\tWORKSPACE\tCLI\tMACHINE\tSTATE\tCPU\tMEM\tTOKENS\tDISK\tSUB\tBRANCH")
 	for _, r := range rows {
 		cli := r.CLI
 		if r.Detected != "" {
@@ -44,6 +44,10 @@ func runLs(cmd *cobra.Command, args []string) error {
 		if r.Running {
 			cpu, mem = fmt.Sprintf("%.0f%%", r.CPU), fmt.Sprintf("%dM", r.Mem)
 		}
+		tok := "-"
+		if r.Tokens != nil {
+			tok = r.Tokens.Short()
+		}
 		branch := fmt.Sprintf("%s +%d −%d", r.Branch, r.Added, r.Removed)
 		if r.Branch == "" {
 			branch = "-" // a plain tab
@@ -52,8 +56,8 @@ func runLs(cmd *cobra.Command, args []string) error {
 		if title == "" {
 			title = "-"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%dM\t%d\t%s\n",
-			r.Agent, title, r.Workspace, cli, r.Machine, r.State, cpu, mem, r.Disk, r.Sub, branch)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%dM\t%d\t%s\n",
+			r.Agent, title, r.Workspace, cli, r.Machine, r.State, cpu, mem, tok, r.Disk, r.Sub, branch)
 	}
 	tw.Flush()
 	return Print(cmd, strings.TrimRight(b.String(), "\n"), rows)
