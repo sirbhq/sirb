@@ -19,6 +19,24 @@ set -g escape-time 10
 set -g set-titles on
 set -g set-titles-string "sirb"
 set -g status off
+set -g message-style "fg=default,bg=default"
+set -g message-command-style "fg=default,bg=default"
+set -g mode-style reverse
+set -g copy-mode-position-format ""
+set -g pane-border-style "fg=colour238"
+set -g pane-active-border-style "fg=colour238"
+set -g pane-border-indicators off
+set -g remain-on-exit-format "exited#{?#{&&:#{pane_dead_status},#{!=:#{pane_dead_status},0}}, (status #{pane_dead_status}),}"
+set -g bell-action none
+unbind -a -T prefix
+unbind -a -T root
+bind -n MouseDown1Pane select-pane -t = \; send-keys -M
+bind -n MouseDown3Pane select-pane -t = \; send-keys -M
+bind -n MouseDrag1Border resize-pane -M
+bind -n MouseDrag1Pane if -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -M }
+bind -n WheelUpPane if -F "#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -e }
+bind -n DoubleClick1Pane select-pane -t = \; if -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -H ; send-keys -X select-word ; run-shell -d 0.3 ; send-keys -X copy-pipe-and-cancel }
+bind -n TripleClick1Pane select-pane -t = \; if -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -H ; send-keys -X select-line ; run-shell -d 0.3 ; send-keys -X copy-pipe-and-cancel }
 bind n display-popup -E -w 72 -h 14 ` + cmd("new --prompt") + `
 bind o display-popup -E -w 95% -h 85% ` + cmd("overview") + `
 bind d display-popup -E -w 95% -h 85% ` + cmd("diff --selected") + `

@@ -319,3 +319,31 @@ func TestConfHidesStatusBar(t *testing.T) {
 		t.Fatalf("status = %q, %v", out, err)
 	}
 }
+
+func TestConfShowsNoTmux(t *testing.T) {
+	c := newTestClient(t)
+	keys, err := c.Run("list-keys", "-T", "prefix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(keys), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 4 || !strings.Contains("n o d m v - c w q", f[3]) {
+			t.Errorf("a tmux default key is still bound: %s", line)
+		}
+	}
+	root, _ := c.Run("list-keys", "-T", "root")
+	for _, bad := range []string{"display-menu", "new-pane", "move-pane", "swap-window", "break-pane"} {
+		if strings.Contains(root, bad) {
+			t.Errorf("tmux's own %s is still on the mouse:\n%s", bad, root)
+		}
+	}
+	if !strings.Contains(root, "WheelUpPane") || !strings.Contains(root, "MouseDown3Pane") {
+		t.Errorf("scroll and right click must still reach the panes:\n%s", root)
+	}
+	for opt, want := range map[string]string{"message-style": "fg=default,bg=default", "mode-style": "reverse", "copy-mode-position-format": ""} {
+		if out, err := c.Run("show-options", "-gv", opt); err != nil || strings.TrimSpace(out) != want {
+			t.Errorf("%s = %q, %v; want %q", opt, out, err, want)
+		}
+	}
+}
