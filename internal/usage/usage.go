@@ -9,10 +9,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
-	"github.com/shirou/gopsutil/v4/load"
 	"github.com/shirou/gopsutil/v4/mem"
 	"github.com/shirou/gopsutil/v4/process"
 
@@ -21,12 +22,14 @@ import (
 
 const gb = 1 << 30
 
+var cpuSampled atomic.Bool
+
 // MachineStatus is the laptop's current load.
 type MachineStatus struct {
 	Name       string // "laptop"
 	MemPct     float64
 	DiskPct    float64 // of the filesystem holding $SIRB_HOME
-	CPUPct     float64 // 1-minute load average / cores * 100
+	CPUPct     float64 // share of all cores busy, 0-100
 	MemTotalGB float64
 	MemAvailGB float64
 }
@@ -48,15 +51,21 @@ func Machine() (MachineStatus, error) {
 	if err != nil {
 		return MachineStatus{}, err
 	}
-	avg, err := load.Avg()
-	if err != nil {
-		return MachineStatus{}, err
+	// The first reading in a process needs a short sample; later ones
+	// cover the time since the previous call.
+	window := time.Duration(0)
+	if !cpuSampled.Swap(true) {
+		window = 200 * time.Millisecond
+	}
+	busy, err := cpu.Percent(window, false)
+	if err != nil || len(busy) == 0 {
+		return MachineStatus{}, fmt.Errorf("cpu: %v", err)
 	}
 	return MachineStatus{
 		Name:       "laptop",
 		MemPct:     vm.UsedPercent,
 		DiskPct:    du.UsedPercent,
-		CPUPct:     avg.Load1 / float64(runtime.NumCPU()) * 100,
+		CPUPct:     busy[0],
 		MemTotalGB: float64(vm.Total) / gb,
 		MemAvailGB: float64(vm.Available) / gb,
 	}, nil
@@ -85,7 +94,7 @@ func LocalFull(g config.Global) (full bool, reason string) {
 
 // AgentUsage is what one Agent's processes and Worktree use.
 type AgentUsage struct {
-	CPUPct float64
+	CPUPct float64 // share of the whole laptop's CPU, 0-100
 	MemMB  int
 	DiskMB int
 	Procs  int // processes counted: the pane process and its descendants
@@ -137,7 +146,7 @@ var cpuPrev = struct {
 	m map[int32]cpuSample
 }{m: map[int32]cpuSample{}}
 
-// cpuPct is p's CPU use (percent of one core) since the last call for it,
+// cpuPct is p's share of the whole laptop's CPU (0-100) since the last call for it,
 // or its lifetime average on the first call.
 func cpuPct(p *process.Process) float64 {
 	t, err := p.Times()
@@ -153,10 +162,10 @@ func cpuPct(p *process.Process) float64 {
 	cpuPrev.m[p.Pid] = cpuSample{secs, now}
 	cpuPrev.Unlock()
 	if dt := now.Sub(prev.at).Seconds(); ok && dt > 0 && secs >= prev.secs {
-		return (secs - prev.secs) / dt * 100
+		return (secs - prev.secs) / dt * 100 / float64(runtime.NumCPU())
 	}
 	c, _ := p.CPUPercent()
-	return c
+	return c / float64(runtime.NumCPU())
 }
 
 // walkTree calls fn on the process pid and every process below it.
