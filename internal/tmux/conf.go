@@ -16,6 +16,8 @@ set -g mouse on
 set -g history-limit 50000
 set -g prefix C-b
 set -g escape-time 10
+set -g set-titles on
+set -g set-titles-string "sirb"
 bind n display-popup -E -w 72 -h 14 ` + cmd("new --prompt") + `
 bind o display-popup -E -w 95% -h 85% ` + cmd("overview") + `
 bind d display-popup -E -w 95% -h 85% ` + cmd("diff --selected") + `
