@@ -109,11 +109,15 @@ func startShell(dir, name string, force bool, note func(string)) (agent.Record, 
 // where the selected tab or Agent is (selectedDir), else in dir (ctrl+b c
 // passes the dashboard pane's), else in the current directory, else $HOME.
 func openShellTab(name, dir string) error {
-	if d := selectedDir(); d != "" {
-		dir = d
-	}
-	if dir == "" {
-		dir, _ = os.Getwd()
+	// Use the first candidate that still exists: a selected tab's folder
+	// may have been deleted, and tmux may expand the pane path to "".
+	wd, _ := os.Getwd()
+	home, _ := os.UserHomeDir()
+	for _, d := range []string{selectedDir(), dir, wd, home} {
+		if fi, err := os.Stat(d); d != "" && err == nil && fi.IsDir() {
+			dir = d
+			break
+		}
 	}
 	rec, err := startTab(dir, name)
 	if err != nil {
