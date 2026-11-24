@@ -232,6 +232,12 @@ func (c *Client) PanePID(paneID string) (int, error) {
 	return strconv.Atoi(strings.TrimSpace(out))
 }
 
+// PanePath returns the current directory of the pane's foreground process.
+func (c *Client) PanePath(paneID string) (string, error) {
+	out, err := c.Run("display", "-p", "-t", paneID, "#{pane_current_path}")
+	return strings.TrimSpace(out), err
+}
+
 // Capture returns at most the last lines lines of the pane's history and
 // screen, with trailing blank lines dropped first so an empty bottom of the
 // screen doesn't use up the budget.

@@ -26,7 +26,7 @@ const captureLines = 60
 
 // transition moves r to state to and returns what to do once the record is
 // saved and the lock released: entering done, blocked or stopped commits the
-// Worktree, entering blocked notifies. Entering done marks it unseen. A same-state
+// Worktree (a plain tab has none: nothing is committed), entering blocked notifies. Entering done marks it unseen. A same-state
 // transition does nothing and returns nil. A failed commit is reported by
 // the returned func; the state change stands.
 func transition(r *Record, to State) func() error {
@@ -44,8 +44,10 @@ func transition(r *Record, to State) func() error {
 	id, name, ws, worktree := r.ID(), r.Name, r.Workspace, r.Worktree
 	return func() error {
 		var err error
-		if _, cerr := gitx.CommitAll(worktree, fmt.Sprintf("sirb: %s %s", name, to)); cerr != nil {
-			err = fmt.Errorf("commit %s: %w", id, cerr)
+		if worktree != "" { // a plain tab: nothing to commit
+			if _, cerr := gitx.CommitAll(worktree, fmt.Sprintf("sirb: %s %s", name, to)); cerr != nil {
+				err = fmt.Errorf("commit %s: %w", id, cerr)
+			}
 		}
 		if to == Blocked {
 			// A failed notification is not worth reporting.
@@ -188,6 +190,11 @@ func (w *Watcher) observeOne(c *tmux.Client, panes map[string]tmux.PaneInfo, r R
 	if p, ok := panes[r.PaneID]; !ok || p.Dead || p.Agent != r.ID() {
 		return wrap(set(Stopped))
 	}
+	if r.Plain() {
+		if err := w.place(c, r, change); err != nil {
+			return wrap(err)
+		}
+	}
 	cli := r.CLI
 	if r.CLI == Shell {
 		found, err := w.detect(c, r)
@@ -289,9 +296,23 @@ func (w *Watcher) detect(c *tmux.Client, r Record) (string, error) {
 	return detectCLI(ps), nil
 }
 
+// place keeps plain tab r's Dir and Place on its shell's current directory.
+// Place is worked out again only when the directory changed.
+func (w *Watcher) place(c *tmux.Client, r Record, change func(func(*Record) func() error) error) error {
+	dir, err := c.PanePath(r.PaneID)
+	if err != nil || dir == "" || (dir == r.Dir && r.Place != "") {
+		return err
+	}
+	place := placeOf(dir)
+	return change(func(cur *Record) func() error {
+		cur.Dir, cur.Place = dir, place
+		return nil
+	})
+}
+
 // redetect records that shell tab r now runs found ("" when the Agent CLI
 // exited). A new Agent CLI starts working; one that exited leaves the tab
-// idle with its Worktree checkpointed. The screen is watched afresh.
+// idle with its Worktree checkpointed (a plain tab has none). The screen is watched afresh.
 func (w *Watcher) redetect(r Record, found string, change func(func(*Record) func() error) error) error {
 	delete(w.seen, r.ID())
 	return change(func(cur *Record) func() error {
