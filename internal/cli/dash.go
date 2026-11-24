@@ -12,6 +12,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/sirbhq/sirb/internal/agent"
 	"github.com/sirbhq/sirb/internal/dash"
@@ -84,10 +85,35 @@ func init() {
 			sig := make(chan os.Signal, 1)
 			signal.Ignore(syscall.SIGINT) // a stray ctrl+c must not kill the slot
 			signal.Notify(sig, syscall.SIGHUP, syscall.SIGTERM)
+			// q quits the dashboard without the ctrl+b prefix, which an outer
+			// multiplexer (herdr, tmux) may swallow. Other keys are ignored.
+			if fd := int(os.Stdin.Fd()); term.IsTerminal(fd) {
+				if old, err := term.MakeRaw(fd); err == nil {
+					defer term.Restore(fd, old)
+					go func() {
+						b := make([]byte, 1)
+						for {
+							if n, err := os.Stdin.Read(b); err != nil {
+								return
+							} else if n == 1 && b[0] == 'q' {
+								if tm, err := newTmux(); err == nil {
+									_ = detachDash(tm)
+								}
+							}
+						}
+					}()
+				}
+			}
 			<-sig
 			return nil
 		},
 	})
+}
+
+// detachDash detaches every client showing the dashboard; Agents keep running.
+func detachDash(tm *tmux.Client) error {
+	_, err := tm.Run("detach-client", "-s", "dash")
+	return err
 }
 
 func sidebarActions(tm *tmux.Client) tui.Actions {
@@ -106,6 +132,7 @@ func sidebarActions(tm *tmux.Client) tui.Actions {
 			return agent.Stop(tm, id)
 		},
 		Resume: func(id string) error { return dash.Resume(tm, id) },
+		Quit:   func() error { return detachDash(tm) },
 		New: func() error {
 			sirb, err := agent.SirbBinary()
 			if err != nil {

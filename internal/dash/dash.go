@@ -25,7 +25,7 @@ import (
 const SidebarWidth = 34
 
 // BlankText is what an empty slot shows.
-const BlankText = "select an agent ↑↓ enter · ctrl+b n new agent"
+const BlankText = "pick an agent or tab on the left (↑↓ enter, c new shell tab) · q quit"
 
 // SirbBinary is the sirb the sidebar and placeholder panes run. Tests replace it.
 var SirbBinary = agent.SirbBinary

@@ -24,6 +24,7 @@ type Actions struct {
 	New     func() error          // n
 	Shell   func() error          // c: open a shell tab
 	Select  func(id string) error // on every move: remember the highlighted Agent
+	Quit    func() error          // q: detach the dashboard (Agents keep running)
 }
 
 // Sidebar is the dashboard's left pane: Workspaces with their Agents, and
@@ -138,6 +139,10 @@ func (m Sidebar) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.do(m.act.Stop)
 		case "r":
 			return m, m.do(m.act.Resume)
+		case "q":
+			if m.act.Quit != nil {
+				return m, func() tea.Msg { return doneMsg{m.act.Quit()} }
+			}
 		case "n", "c":
 			fn := m.act.New
 			if msg.String() == "c" {
@@ -262,6 +267,7 @@ func (m Sidebar) View() string {
 		agents = "agent"
 	}
 	b = append(b, m.line(fmt.Sprintf("%d %s", running, agents), ""))
+	b = append(b, "", m.line(styleDim.Render("c shell · n agent · q quit"), ""))
 	if m.err != "" {
 		b = append(b, "", m.line(styleError.Render(ansi.Truncate(m.err, m.width-2, "…")), ""))
 	}

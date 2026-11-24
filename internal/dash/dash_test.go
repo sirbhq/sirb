@@ -140,7 +140,7 @@ func TestOpenLayout(t *testing.T) {
 	if len(st.Slots) != 1 || st.Slots[ph] != "" {
 		t.Fatalf("slots = %v, want {%s: \"\"}", st.Slots, ph)
 	}
-	waitScreen(t, e.tm, ph, "select an agent ↑↓ enter · ctrl+b n new agent")
+	waitScreen(t, e.tm, ph, BlankText)
 }
 
 func waitScreen(t *testing.T, tm *tmux.Client, pane, want string) {
