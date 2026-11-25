@@ -121,7 +121,7 @@ func TestDetectCLI(t *testing.T) {
 // observeUntil runs Observe until ok holds for the record, or fails.
 func (e *env) observeUntil(t *testing.T, w *Watcher, r Record, what string, ok func(Record) bool) Record {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second) // a pass takes ~1s on a loaded Mac
 	for {
 		if err := w.Observe(e.tm, time.Now()); err != nil {
 			t.Fatal(err)

@@ -132,14 +132,17 @@ func TestTabAgentExitClearsAutoTitle(t *testing.T) {
 	run := func() {
 		t.Helper()
 		e.typeLine(t, r.PaneID, fake)
+		e.waitCapture(t, r, "fake claude working")
 		e.observeUntil(t, &w, r, "detected claude", func(g Record) bool { return g.Detected == "claude" })
 	}
 	exit := func() Record {
 		t.Helper()
-		if _, err := e.tm.Run("send-keys", "-t", r.PaneID, "C-c"); err != nil {
-			t.Fatal(err)
-		}
-		return e.observeUntil(t, &w, r, "back to the shell", func(g Record) bool { return g.Detected == "" })
+		// A loaded machine can deliver ctrl+c to the shell before it hands
+		// the terminal to the script; at the prompt an extra one is harmless.
+		return e.observeUntil(t, &w, r, "back to the shell", func(g Record) bool {
+			e.tm.Run("send-keys", "-t", r.PaneID, "C-c")
+			return g.Detected == ""
+		})
 	}
 	run()
 	got := e.observeUntil(t, &w, r, "titled", func(g Record) bool { return g.Title != "" })
