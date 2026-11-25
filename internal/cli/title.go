@@ -5,12 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/sirbhq/sirb/internal/agent"
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 )
 
 func init() {
@@ -20,12 +18,7 @@ func init() {
 		Args:  cobra.MaximumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if p, _ := cmd.Flags().GetBool("prompt"); p {
-				return holdOpen(cmd, false, func() error {
-					if err := runTitle(cmd, args); !errors.Is(err, errCancelled) {
-						return err
-					}
-					return nil // esc closes the popup, changing nothing
-				})
+				return holdOpen(cmd, false, func() error { return runTitle(cmd, args) })
 			}
 			return runTitle(cmd, args)
 		},
@@ -173,13 +166,8 @@ func editLine(prompt, initial string, in io.Reader, out io.Writer) (string, erro
 // from the current one; otherwise (scripts, tests) as a plain line.
 func promptTitle(cmd *cobra.Command, rec agent.Record) (string, error) {
 	prompt := "title for " + rec.Name + " (empty clears): "
-	if f, ok := cmd.InOrStdin().(*os.File); ok && term.IsTerminal(int(f.Fd())) {
-		old, err := term.MakeRaw(int(f.Fd()))
-		if err != nil {
-			return "", err
-		}
-		defer term.Restore(int(f.Fd()), old)
-		return editLine(prompt, rec.Title, f, cmd.OutOrStdout())
+	if f := ttyIn(cmd); f != nil {
+		return rawEdit(f, cmd.OutOrStdout(), prompt, rec.Title)
 	}
 	if rec.TitleSet {
 		fmt.Fprintf(cmd.OutOrStdout(), "now: %s\n", rec.Title)

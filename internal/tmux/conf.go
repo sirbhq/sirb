@@ -30,6 +30,9 @@ set -gq menu-style "fg=default,bg=default"
 set -gq menu-selected-style "fg=#15171d,bg=#4d8dff,bold"
 set -gq menu-border-style "fg=colour238"
 set -gq menu-border-lines rounded
+set -gq popup-style "fg=default,bg=default"
+set -gq popup-border-style "fg=colour238"
+set -gq popup-border-lines rounded
 set -g remain-on-exit-format "exited#{?#{&&:#{pane_dead_status},#{!=:#{pane_dead_status},0}}, (status #{pane_dead_status}),}"
 set -g bell-action none
 unbind -a -T prefix

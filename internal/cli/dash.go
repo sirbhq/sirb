@@ -220,8 +220,14 @@ func agentArg(cmd *cobra.Command, args []string) (agent.Record, error) {
 	return agent.Resolve(args[0])
 }
 
-// readLine prints prompt and reads one trimmed line.
+// readLine prints prompt and reads one trimmed line: on a terminal in
+// editLine (esc or ctrl+c give errCancelled), otherwise (scripts, tests) as
+// a plain line.
 func readLine(cmd *cobra.Command, in *bufio.Reader, prompt string) (string, error) {
+	if f := ttyIn(cmd); f != nil {
+		s, err := rawEdit(f, cmd.OutOrStdout(), prompt, "")
+		return strings.TrimSpace(s), err
+	}
 	fmt.Fprint(cmd.OutOrStdout(), prompt)
 	s, err := in.ReadString('\n')
 	if err != nil && (err != io.EOF || s == "") {
@@ -233,17 +239,47 @@ func readLine(cmd *cobra.Command, in *bufio.Reader, prompt string) (string, erro
 // holdOpen runs fn in a popup and keeps what it printed on screen until
 // enter (display-popup -E closes as soon as the command exits): always, or
 // only when fn fails.
+// esc or ctrl+c at a prompt closes it at once, changing nothing.
 func holdOpen(cmd *cobra.Command, always bool, fn func() error) error {
 	err := fn()
+	if errors.Is(err, errCancelled) {
+		return nil
+	}
 	if err != nil {
 		fmt.Fprintln(cmd.ErrOrStderr(), "error:", err)
 	} else if !always {
 		return nil
 	}
-	fmt.Fprint(cmd.OutOrStdout(), "press enter to close")
-	bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+	if f := ttyIn(cmd); f != nil {
+		fmt.Fprint(cmd.OutOrStdout(), "press any key to close")
+		if old, rerr := term.MakeRaw(int(f.Fd())); rerr == nil {
+			f.Read(make([]byte, 64))
+			term.Restore(int(f.Fd()), old)
+		}
+	} else {
+		fmt.Fprint(cmd.OutOrStdout(), "press enter to close")
+		bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+	}
 	if err != nil {
 		cmd.SilenceErrors = true
 	}
 	return err
+}
+
+// ttyIn is the command's stdin when it is a terminal, else nil.
+func ttyIn(cmd *cobra.Command) *os.File {
+	if f, ok := cmd.InOrStdin().(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		return f
+	}
+	return nil
+}
+
+// rawEdit runs editLine with the terminal f in raw mode.
+func rawEdit(f *os.File, out io.Writer, prompt, initial string) (string, error) {
+	old, err := term.MakeRaw(int(f.Fd()))
+	if err != nil {
+		return "", err
+	}
+	defer term.Restore(int(f.Fd()), old)
+	return editLine(prompt, initial, f, out)
 }
