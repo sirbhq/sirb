@@ -93,7 +93,7 @@ func Stop(c *tmux.Client, id string) error {
 	}
 	var commitErr error
 	if rec.Worktree != "" { // a plain tab has nothing to commit
-		_, commitErr = gitx.CommitAll(rec.Worktree, "sirb: "+rec.Name+" stopped")
+		_, commitErr = gitx.CommitAll(rec.Worktree, rec.Branch, "sirb: "+rec.Name+" stopped")
 	}
 	if err := Update(id, func(r *Record) {
 		r.State = Stopped
@@ -186,7 +186,7 @@ func Checkpoint(rec Record) error {
 	if _, err := os.Stat(rec.Worktree); err != nil {
 		return nil
 	}
-	if _, err := gitx.CommitAll(rec.Worktree, "sirb: "+rec.Name+" checkpoint"); err != nil {
+	if _, err := gitx.CommitAll(rec.Worktree, rec.Branch, "sirb: "+rec.Name+" checkpoint"); err != nil {
 		return fmt.Errorf("commit %s: %w", rec.ID(), err)
 	}
 	return nil
@@ -242,7 +242,7 @@ func Remove(c *tmux.Client, id string, deleteBranch, force bool) error {
 	}
 	if _, err := os.Stat(rec.Worktree); err == nil {
 		// Stop of an already stopped Agent commits nothing, so commit here.
-		if _, err := gitx.CommitAll(rec.Worktree, "sirb: "+rec.Name+" stopped"); err != nil {
+		if _, err := gitx.CommitAll(rec.Worktree, rec.Branch, "sirb: "+rec.Name+" stopped"); err != nil {
 			return fmt.Errorf("commit %s: %w", id, err)
 		}
 		// The Agent may have written more between the check and Stop.

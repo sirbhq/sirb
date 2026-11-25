@@ -2,6 +2,7 @@ package gitx
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -183,12 +184,12 @@ func TestCommitAllNoop(t *testing.T) {
 	if err := AddWorktree(dir, wt, "sirb/x", head(t, dir)); err != nil {
 		t.Fatal(err)
 	}
-	ok, err := CommitAll(wt, "msg")
+	ok, err := CommitAll(wt, "sirb/x", "msg")
 	if err != nil || ok {
 		t.Fatalf("clean: %v %v", ok, err)
 	}
 	write(t, wt, "new.txt", "n\n")
-	ok, err = CommitAll(wt, "agent work")
+	ok, err = CommitAll(wt, "sirb/x", "agent work")
 	if err != nil || !ok {
 		t.Fatalf("dirty: %v %v", ok, err)
 	}
@@ -210,11 +211,11 @@ func agentSetup(t *testing.T) (dir, base string) {
 		t.Fatal(err)
 	}
 	write(t, wt, "a1.txt", "a1\n")
-	if ok, err := CommitAll(wt, "A1"); err != nil || !ok {
+	if ok, err := CommitAll(wt, "sirb/x", "A1"); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	write(t, wt, "a2.txt", "a2\n")
-	if ok, err := CommitAll(wt, "A2"); err != nil || !ok {
+	if ok, err := CommitAll(wt, "sirb/x", "A2"); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	return dir, base
@@ -365,7 +366,7 @@ func TestDiffStat(t *testing.T) {
 
 func mustCommit(t *testing.T, wt, msg string) {
 	t.Helper()
-	if ok, err := CommitAll(wt, msg); err != nil || !ok {
+	if ok, err := CommitAll(wt, "sirb/x", msg); err != nil || !ok {
 		t.Fatalf("CommitAll: %v %v", ok, err)
 	}
 }
@@ -500,6 +501,8 @@ func TestMerged(t *testing.T) {
 		"cherry-pick": func(dir, base string) { Merge(dir, base, "sirb/x", false) },
 		"squash":      func(dir, base string) { Merge(dir, base, "sirb/x", true) },
 		"ff":          func(dir, base string) { git(t, dir, "merge", "-q", "--ff-only", "sirb/x") },
+		// An external diff tool that prints nothing must not make work look merged.
+		"unmerged, diff.external": func(dir, base string) { git(t, dir, "config", "diff.external", "true") },
 	}
 	for name, merge := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -513,7 +516,7 @@ func TestMerged(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := name != "unmerged"; ok != want {
+			if want := !strings.HasPrefix(name, "unmerged"); ok != want {
 				t.Fatalf("Merged = %v, want %v", ok, want)
 			}
 		})
@@ -606,5 +609,36 @@ func TestMergeRefusesOperationInProgress(t *testing.T) {
 				t.Fatal("state changed")
 			}
 		})
+	}
+}
+
+func TestCommitAllRefusesOtherBranch(t *testing.T) {
+	dir := newRepo(t)
+	wt := agentWorktree(t, dir, head(t, dir))
+	git(t, wt, "checkout", "-q", "-b", "elsewhere")
+	write(t, wt, "n.txt", "n\n")
+	if ok, err := CommitAll(wt, "sirb/x", "snap"); err == nil || ok {
+		t.Fatalf("committed on the wrong branch: %v %v", ok, err)
+	}
+	if n := strings.TrimSpace(git(t, wt, "rev-list", "--count", "elsewhere")); n != "1" {
+		t.Fatalf("elsewhere has %s commits", n)
+	}
+}
+
+func TestCommitAllConcurrent(t *testing.T) {
+	dir := newRepo(t)
+	wt := agentWorktree(t, dir, head(t, dir))
+	errs := make(chan error, 8)
+	for i := range 8 {
+		go func() {
+			write(t, wt, fmt.Sprintf("f%d.txt", i), "x\n")
+			_, err := CommitAll(wt, "sirb/x", "snap")
+			errs <- err
+		}()
+	}
+	for range 8 {
+		if err := <-errs; err != nil {
+			t.Fatal(err) // e.g. index.lock exists
+		}
 	}
 }
