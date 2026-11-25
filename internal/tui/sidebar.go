@@ -353,7 +353,9 @@ func (m Sidebar) render() ([]string, int) {
 				running++
 			}
 			mark, name := "  ", r.Name
-			if r.Title != "" {
+			if r.Title != "" && r.CLI == agent.Shell {
+				name = r.Title // a tab's shell-N name says nothing once it has a title
+			} else if r.Title != "" {
 				name += " · " + r.Title
 			} else if r.CLI == agent.Shell {
 				// A shell tab shows the Agent CLI it runs, if any.

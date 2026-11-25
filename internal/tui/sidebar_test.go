@@ -77,9 +77,9 @@ func TestSidebarRender(t *testing.T) {
 	if !(ws >= 0 && ws < blocked && blocked < working) {
 		t.Fatalf("want the shop-api header, then the blocked row, then the working row:\n%s", got)
 	}
-	// A title replaces the detected CLI, cut to the sidebar's width.
-	if !strings.Contains(got, "▶ shell · Fix the login bug") || strings.Contains(got, "▶ shell · claude") {
-		t.Fatalf("want the shell tab as \"shell · Fix the login bug\", cut:\n%s", got)
+	// A tab's title replaces its shell-N name and the detected CLI.
+	if !strings.Contains(got, "▶ Fix the login bug") || strings.Contains(got, "▶ shell · ") {
+		t.Fatalf("want the titled tab as just \"Fix the login bug\":\n%s", got)
 	}
 	if !strings.Contains(got, "✓ docs · Auth") {
 		t.Fatalf("want the titled Agent as \"docs · Auth\":\n%s", got)
@@ -197,7 +197,7 @@ func TestSidebarRowAt(t *testing.T) {
 		if got != id {
 			t.Errorf("rowAt(%d) = %q, want %q", y, got, id)
 		}
-		if id != "" && !strings.Contains(lines[y], m.recs[m.rowAt(y)].Name) && !strings.Contains(lines[y], "cpu") {
+		if r := m.recs[max(m.rowAt(y), 0)]; id != "" && !strings.Contains(lines[y], r.Name) && !strings.Contains(lines[y], r.Title) && !strings.Contains(lines[y], "cpu") {
 			t.Errorf("line %d %q is not %s", y, lines[y], id)
 		}
 	}
