@@ -104,6 +104,7 @@ func (e *env) waitCapture(t *testing.T, r Record, want string) string {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		got, _ = e.tm.Capture(r.PaneID, 50)
+		got = strings.ReplaceAll(got, "\n", "") // long paths wrap at the pane's width
 		if strings.Contains(got, want) {
 			return got
 		}
@@ -143,7 +144,7 @@ func TestStartEndToEnd(t *testing.T) {
 	} else if p, ok := panes[r.PaneID]; !ok || p.Dead {
 		t.Fatal("pane not alive")
 	}
-	out := strings.ReplaceAll(e.waitCapture(t, r, "TOKENLEN"), "\n", "") // long paths wrap
+	out := e.waitCapture(t, r, "TOKENLEN")
 	if !strings.Contains(out, "--settings") || !strings.Contains(out, "fix the login") {
 		t.Fatalf("argv missing --settings or task:\n%s", out)
 	}
