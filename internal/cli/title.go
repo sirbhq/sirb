@@ -89,10 +89,16 @@ func titlePopup(sirb string) []string {
 // sidebarMenu is the tmux display-menu command for a right click at cell
 // x, y of the sidebar pane: New tab, and for a row (rec, else nil) Rename and
 // Close. Each item runs sirb for that row's ID, which is a plain name, so
-// only sirb's path needs quoting.
-func sidebarMenu(sirb, pane string, rec *agent.Record, x, y int) []string {
+// only sirb's path needs quoting. mouse (tmux 3.5+) lets the menu take
+// mouse events: without it tmux closes a menu opened outside a mouse binding
+// on any mouse event but a left click, including the right button's release.
+func sidebarMenu(sirb, pane string, rec *agent.Record, x, y int, mouse bool) []string {
 	run := func(args string) string { return "run-shell " + menuQuote(shellQuote(sirb)+" "+args, 2) }
-	args := []string{"display-menu"}
+	// -O: stay open when the button is released off an item.
+	args := []string{"display-menu", "-O"}
+	if mouse {
+		args = append(args, "-M")
+	}
 	if pane != "" {
 		// -y is the menu's bottom line: put its top just under the click.
 		args = append(args, "-t", pane,

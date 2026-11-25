@@ -87,14 +87,23 @@ func (c *Client) Inside(tmuxEnv string) bool {
 var verRe = regexp.MustCompile(`(\d+)\.(\d+)`)
 
 // versionOK reports whether a `tmux -V` string is 3.3 or newer. Unparseable is OK.
-func versionOK(s string) bool {
+func versionOK(s string) bool { return atLeast(s, 3, 3) }
+
+// atLeast reports whether a `tmux -V` string is maj.min or newer. Unparseable is OK.
+func atLeast(s string, maj, min int) bool {
 	m := verRe.FindStringSubmatch(s)
 	if m == nil {
 		return true
 	}
-	maj, _ := strconv.Atoi(m[1])
-	min, _ := strconv.Atoi(m[2])
-	return maj > 3 || (maj == 3 && min >= 3)
+	a, _ := strconv.Atoi(m[1])
+	b, _ := strconv.Atoi(m[2])
+	return a > maj || (a == maj && b >= min)
+}
+
+// AtLeast reports whether the installed tmux is maj.min or newer.
+func AtLeast(maj, min int) bool {
+	out, err := exec.Command("tmux", "-V").Output()
+	return err == nil && atLeast(string(out), maj, min)
 }
 
 // Run executes a tmux command on the client's socket and returns its stdout.

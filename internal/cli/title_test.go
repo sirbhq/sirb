@@ -171,7 +171,7 @@ func TestSidebarMenuOnClient(t *testing.T) {
 	// tmux 3.4 holds display-menu until the menu closes; newer tmux returns at once.
 	openMenu := func(r *agent.Record) chan error {
 		done := make(chan error, 1)
-		go func() { _, err := tm.Run(sidebarMenu(sirb, pane, r, 3, 4)...); done <- err }()
+		go func() { _, err := tm.Run(sidebarMenu(sirb, pane, r, 3, 4, tmux.AtLeast(3, 5))...); done <- err }()
 		return done
 	}
 	for _, c := range []struct{ key, want string }{
@@ -193,6 +193,21 @@ func TestSidebarMenuOnClient(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
+	}
+	// Letting go of the right button (an SGR release, off the menu) keeps it open.
+	if tmux.AtLeast(3, 5) {
+		done := openMenu(rec)
+		wait("the menu", func() bool { return strings.Contains(screen(), "Rename") })
+		outer.Run("send-keys", "-t", "o", "-l", "\x1b[<2;5;5m")
+		time.Sleep(500 * time.Millisecond)
+		if !strings.Contains(screen(), "Rename") {
+			t.Fatalf("the menu closed on the button's release:\n%s", screen())
+		}
+		outer.Run("send-keys", "-t", "o", "Escape")
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		wait("the menu to close", func() bool { return !strings.Contains(screen(), "Rename") })
 	}
 	// Off the rows: only New tab.
 	done := openMenu(nil)

@@ -169,7 +169,7 @@ func sidebarActions(tm *tmux.Client) tui.Actions {
 				}
 				rec = &r
 			}
-			_, err = tm.Run(sidebarMenu(sirb, os.Getenv("TMUX_PANE"), rec, x, y)...)
+			_, err = tm.Run(sidebarMenu(sirb, os.Getenv("TMUX_PANE"), rec, x, y, tmux.AtLeast(3, 5))...)
 			return err
 		},
 		Select: dash.SetSelected,
