@@ -1,8 +1,14 @@
 # sirb
 
+[![ci](https://github.com/sirbhq/sirb/actions/workflows/ci.yml/badge.svg)](https://github.com/sirbhq/sirb/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Go Reference](https://pkg.go.dev/badge/github.com/sirbhq/sirb.svg)](https://pkg.go.dev/github.com/sirbhq/sirb)
+
+Website: [sirbhq.com](https://sirbhq.com)
+
 Run many AI coding agents (Claude Code, Codex, Gemini CLI, OpenCode) on your laptop at once. Each Agent works on its own task in its own git Worktree inside tmux, and sirb shows which ones need you.
 
-Terms such as Workspace, Agent, Worktree and Result Branch are defined in [`CONTEXT.md`](CONTEXT.md). The design is in [`docs/superpowers/specs/2026-11-21-sirb-design.md`](docs/superpowers/specs/2026-11-21-sirb-design.md).
+Terms such as Workspace, Agent, Worktree and Result Branch are defined in [`CONTEXT.md`](CONTEXT.md). The design is in [`docs/design.md`](docs/design.md), the decisions behind it in [`docs/adr/`](docs/adr/).
 
 ## Install
 
@@ -13,7 +19,7 @@ go install github.com/sirbhq/sirb/cmd/sirb@latest
 Requirements:
 
 - tmux 3.3 or newer
-- git
+- git 2.40 or newer
 - Go (the version in `go.mod` or newer), only to build from source
 
 You also need at least one Agent CLI installed (`claude`, `codex`, `gemini` or `opencode`).
@@ -106,16 +112,20 @@ Environment variables:
 | `SIRB_TMUX_SOCKET` | Name of the tmux socket sirb uses (default `sirb`). A dev and test knob |
 | `SIRB_KEYCHAIN_SERVICE` | Keychain service name for Provider Logins. A test knob |
 
-## Wave 1 limits
+## Status
 
-- Laptop only: no remote Machines and no cloud (`sirb new --on` accepts only `laptop`).
+sirb is early (v0.1.0-wave1) and runs on your laptop only:
+
+- No remote Machines and no cloud yet (`sirb new --on` accepts only `laptop`). Your own servers over SSH come next, then cloud Machines.
 - No Checkpoints, so no `lost` Agent State; Agents are `blocked`, `working`, `done`, `idle` or `stopped`.
 - No Agent Profile sync.
 
-## Before tagging v0.1.0-wave1 (dogfood checklist)
+See [`CHANGELOG.md`](CHANGELOG.md) for what changed in each release.
 
-- [ ] Run one real working session with an Agent of each of the four CLIs (Claude Code, Codex, Gemini CLI, OpenCode).
-- [ ] Confirm Gemini `--policy` rules beat its default ask.
-- [ ] Confirm the OpenCode plugin events fire in the TUI.
-- [ ] Confirm Gemini's system-defaults override does not hide an existing system defaults file.
-- [ ] Re-capture the blocked and working fixtures in `internal/adapter/testdata` from live runs.
+## Contributing
+
+Issues and pull requests are welcome: read [`CONTRIBUTING.md`](CONTRIBUTING.md) first. This project follows a [Code of Conduct](CODE_OF_CONDUCT.md). Report security issues privately as described in [`SECURITY.md`](SECURITY.md).
+
+## License
+
+[Apache License 2.0](LICENSE).

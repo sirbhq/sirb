@@ -1,2 +1,4 @@
 /sirb
 /dist
+.superpowers/
+.DS_Store

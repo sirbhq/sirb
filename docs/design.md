@@ -1,6 +1,6 @@
 # sirb: design
 
-Status: approved 2026-11-23 · wave 1 implemented 2026-11-24 (branch wave-1) · Glossary: [`CONTEXT.md`](../../../CONTEXT.md) · Decisions: [`docs/adr/`](../../adr/)
+Status: approved 2026-11-23 · wave 1 released as v0.1.0-wave1 · Glossary: [`CONTEXT.md`](../CONTEXT.md) · Decisions: [`adr/`](adr/)
 
 Terms in **bold** are defined in `CONTEXT.md`; this document uses them exactly.
 
@@ -140,7 +140,7 @@ Stored in the Local Machine's keychain. Passed to the Agent as environment varia
 Machines are added once:
 
 ```
-sirb machine add homebox --ssh ahmad@192.168.1.20 --max-agents 3
+sirb machine add homebox --ssh me@192.168.1.20 --max-agents 3
 sirb cloud add hetzner          # stores API token; shows signup (referral) link if no account
 ```
 
@@ -237,5 +237,5 @@ tmux base with own dashboard; herdr-like UI with Workspaces sidebar + overview; 
 - Wire protocol between CLI and Machine Helper (over SSH).
 - Exact Agent CLI adapter mechanics per CLI.
 - Default instance sizes / regions per cloud.
-- Internal testing waves (agreed 2026-11-23): **1** Local Machine only: CLI, dashboard, Workspaces, Agents, Worktrees and Result Branches, Agent States, Provider Logins, all four Agent CLIs (plan: `docs/superpowers/plans/2026-11-23-sirb-wave-1-local-fleet.md`) · **2** Owned Machines over SSH, Machine Helper, Placement, Checkpoints and `lost`, Agent Profile sync, Extra Files, dev containers · **3** Cloud Machines and lifecycle, spend. Public launch only after all waves.
+- Internal testing waves (agreed 2026-11-23): **1** Local Machine only: CLI, dashboard, Workspaces, Agents, Worktrees and Result Branches, Agent States, Provider Logins, all four Agent CLIs (plan: `docs/plans/2026-11-23-sirb-wave-1-local-fleet.md`) · **2** Owned Machines over SSH, Machine Helper, Placement, Checkpoints and `lost`, Agent Profile sync, Extra Files, dev containers · **3** Cloud Machines and lifecycle, spend. Public launch only after all waves.
 - Wave 1 runs the background work as a hidden `sirb watch` window inside sirb's own tmux server instead of a launchd/systemd server; the full local background server (§7.1) arrives in wave 2, when SSH connections and timers need an owner.

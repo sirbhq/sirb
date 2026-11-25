@@ -1,0 +1,33 @@
+name: Bug report
+description: Something in sirb does not work as described
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. sirb new claude "…"
+        2. …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: sirb version
+      description: Output of `sirb version`
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: OS, tmux and git versions, Agent CLI
+      placeholder: macOS 26, tmux 3.5, git 2.50, Claude Code 2.1
+    validations:
+      required: true
