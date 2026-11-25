@@ -41,11 +41,11 @@ func transition(r *Record, to State) func() error {
 	if to != Done && to != Blocked && to != Stopped {
 		return nil
 	}
-	id, name, ws, worktree := r.ID(), r.Name, r.Workspace, r.Worktree
+	id, name, ws, worktree, branch := r.ID(), r.Name, r.Workspace, r.Worktree, r.Branch
 	return func() error {
 		var err error
 		if worktree != "" { // a plain tab: nothing to commit
-			if _, cerr := gitx.CommitAll(worktree, fmt.Sprintf("sirb: %s %s", name, to)); cerr != nil {
+			if _, cerr := gitx.CommitAll(worktree, branch, fmt.Sprintf("sirb: %s %s", name, to)); cerr != nil {
 				err = fmt.Errorf("commit %s: %w", id, cerr)
 			}
 		}

@@ -6,6 +6,7 @@ package gitx
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -129,10 +131,21 @@ func RemoveWorktree(root, path string) error {
 // commitTimeout bounds each git call CommitAll makes.
 const commitTimeout = 60 * time.Second
 
-// CommitAll commits everything in the worktree; false when there was nothing
-// to commit. It is a sirb snapshot, not the user's commit: it skips signing
-// and hooks, and each git call is bounded by commitTimeout.
-func CommitAll(worktree, message string) (bool, error) {
+// CommitAll commits everything in the worktree to branch; false when there
+// was nothing to commit. It is a sirb snapshot, not the user's commit: it
+// skips signing and hooks, and each git call is bounded by commitTimeout.
+// It refuses when the worktree is not on branch (the Agent checked out
+// another one), and takes a per-worktree lock so two sirb processes (the
+// watcher and a stop) never race for git's index.lock.
+func CommitAll(worktree, branch, message string) (bool, error) {
+	unlock, err := lockWorktree(worktree)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	if cur, err := runTimeout(commitTimeout, worktree, nil, "symbolic-ref", "--quiet", "HEAD"); err != nil || strings.TrimSpace(cur) != "refs/heads/"+branch {
+		return false, fmt.Errorf("%s is not on %s (it is on %q): not committing", worktree, branch, strings.TrimPrefix(strings.TrimSpace(cur), "refs/heads/"))
+	}
 	if _, err := runTimeout(commitTimeout, worktree, nil, "add", "-A"); err != nil {
 		return false, err
 	}
@@ -145,6 +158,21 @@ func CommitAll(worktree, message string) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// lockWorktree takes an exclusive lock for worktree, shared by every sirb
+// process on this machine.
+func lockWorktree(worktree string) (func(), error) {
+	sum := sha256.Sum256([]byte(filepath.Clean(worktree)))
+	f, err := os.OpenFile(filepath.Join(os.TempDir(), fmt.Sprintf("sirb-commit-%x.lock", sum[:8])), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
 }
 
 func isExit1(err error) bool {
@@ -192,28 +220,18 @@ func Merged(root, base, branch string) (bool, error) {
 	if n == "0" {
 		return true, nil
 	}
-	patch, err := run(root, nil, "diff", "--binary", base, branch)
+	// Merging branch into HEAD changes nothing iff its work is already there
+	// (fast-forwarded, cherry-picked or squashed). merge-tree never runs the
+	// user's diff.external or textconv, which could hide changes.
+	merged, err := run(root, nil, "merge-tree", "--write-tree", "--merge-base="+base, "HEAD", branch)
+	if err != nil {
+		return false, nil // conflicts: HEAD lacks or contradicts the work
+	}
+	tree, err := out(root, "rev-parse", "HEAD^{tree}")
 	if err != nil {
 		return false, err
 	}
-	if patch == "" {
-		return true, nil
-	}
-	tmp, err := os.CreateTemp("", "sirb-index-*")
-	if err != nil {
-		return false, err
-	}
-	tmp.Close()
-	defer os.Remove(tmp.Name())
-	env := []string{"GIT_INDEX_FILE=" + tmp.Name()}
-	if _, err := run(root, env, "read-tree", "HEAD"); err != nil {
-		return false, err
-	}
-	cmd := exec.Command("git", "apply", "--cached", "--check", "-R")
-	cmd.Dir = root
-	cmd.Env = append(os.Environ(), env...)
-	cmd.Stdin = strings.NewReader(patch)
-	return cmd.Run() == nil, nil
+	return strings.TrimSpace(merged) == tree, nil
 }
 
 // Dirty reports whether the worktree has uncommitted changes, untracked
