@@ -143,7 +143,7 @@ func TestStartEndToEnd(t *testing.T) {
 	} else if p, ok := panes[r.PaneID]; !ok || p.Dead {
 		t.Fatal("pane not alive")
 	}
-	out := e.waitCapture(t, r, "TOKENLEN")
+	out := strings.ReplaceAll(e.waitCapture(t, r, "TOKENLEN"), "\n", "") // long paths wrap
 	if !strings.Contains(out, "--settings") || !strings.Contains(out, "fix the login") {
 		t.Fatalf("argv missing --settings or task:\n%s", out)
 	}
