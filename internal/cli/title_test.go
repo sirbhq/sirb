@@ -184,7 +184,7 @@ func TestSidebarMenuOnClient(t *testing.T) {
 		wait("the menu", func() bool { return strings.Contains(screen(), "Rename") })
 		lines := strings.Split(screen(), "\n")
 		// Top border just under the click (pane_top is 0), left edge at x.
-		if !strings.HasPrefix(lines[5], "   ┌") || !strings.Contains(lines[6], "New tab") || !strings.Contains(lines[8], "Close") {
+		if !strings.HasPrefix(lines[5], "   ╭") || !strings.Contains(lines[6], "New tab") || !strings.Contains(lines[8], "Close") {
 			t.Fatalf("menu not under the click:\n%s", screen())
 		}
 		outer.Run("send-keys", "-t", "o", c.key)
