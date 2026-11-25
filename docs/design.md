@@ -1,6 +1,6 @@
 # sirb: design
 
-Status: approved 2026-11-23 · wave 1 released as v0.1.0-wave1 · Glossary: [`CONTEXT.md`](../CONTEXT.md) · Decisions: [`adr/`](adr/)
+Status: approved 2026-11-23 · wave 1 released as v0.1.0 · Glossary: [`CONTEXT.md`](../CONTEXT.md) · Decisions: [`adr/`](adr/)
 
 Terms in **bold** are defined in `CONTEXT.md`; this document uses them exactly.
 

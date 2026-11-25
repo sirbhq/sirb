@@ -114,7 +114,7 @@ Environment variables:
 
 ## Status
 
-sirb is early (v0.1.0-wave1) and runs on your laptop only:
+sirb is early (v0.1.0) and runs on your laptop only:
 
 - No remote Machines and no cloud yet (`sirb new --on` accepts only `laptop`). Your own servers over SSH come next, then cloud Machines.
 - No Checkpoints, so no `lost` Agent State; Agents are `blocked`, `working`, `done`, `idle` or `stopped`.
