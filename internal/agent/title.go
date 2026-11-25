@@ -41,9 +41,6 @@ func cleanTitle(s string) string {
 		return unicode.IsSpace(r) || unicode.Is(unicode.So, r) || (r >= 0x2800 && r <= 0x28ff) || r == '*' || r == '·'
 	})
 	s = strings.TrimSpace(s)
-	if r := []rune(s); len(r) > maxTitle {
-		s = strings.TrimSpace(string(r[:maxTitle]))
-	}
 	if s == "" || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~") || shells[strings.TrimPrefix(s, "-")] {
 		return ""
 	}
@@ -60,6 +57,10 @@ func cleanTitle(s string) string {
 		if strings.EqualFold(s, cli) {
 			return ""
 		}
+	}
+	// Cut last: a long hostname must still match before it is cut.
+	if r := []rune(s); len(r) > maxTitle {
+		s = strings.TrimSpace(string(r[:maxTitle]))
 	}
 	return s
 }

@@ -168,15 +168,19 @@ func TestSidebarMenuOnClient(t *testing.T) {
 	wait("a client", func() bool { s, _ := tm.Run("list-clients"); return strings.TrimSpace(s) != "" })
 	screen := func() string { s, _ := outer.Run("capture-pane", "-p", "-t", "o"); return s }
 	rec := &agent.Record{Workspace: agent.Tabs, Name: "shell-2"}
+	// tmux 3.4 holds display-menu until the menu closes; newer tmux returns at once.
+	openMenu := func(r *agent.Record) chan error {
+		done := make(chan error, 1)
+		go func() { _, err := tm.Run(sidebarMenu(sirb, pane, r, 3, 4)...); done <- err }()
+		return done
+	}
 	for _, c := range []struct{ key, want string }{
 		{"c", "rm\ntabs/shell-2\n"},
 		{"n", "shell\n--prompt\n"},
 		{"r", "title\n--prompt\ntabs/shell-2\n"},
 	} {
 		os.Remove(out)
-		if _, err := tm.Run(sidebarMenu(sirb, pane, rec, 3, 4)...); err != nil {
-			t.Fatal(err)
-		}
+		done := openMenu(rec)
 		wait("the menu", func() bool { return strings.Contains(screen(), "Rename") })
 		lines := strings.Split(screen(), "\n")
 		// Top border just under the click (pane_top is 0), left edge at x.
@@ -186,16 +190,20 @@ func TestSidebarMenuOnClient(t *testing.T) {
 		outer.Run("send-keys", "-t", "o", c.key)
 		wait(c.key+" to run sirb", func() bool { b, _ := os.ReadFile(out); return string(b) == c.want })
 		wait("the menu to close", func() bool { return !strings.Contains(screen(), "Close") })
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
 	}
 	// Off the rows: only New tab.
-	if _, err := tm.Run(sidebarMenu(sirb, pane, nil, 3, 4)...); err != nil {
-		t.Fatal(err)
-	}
+	done := openMenu(nil)
 	wait("the menu", func() bool { return strings.Contains(screen(), "New tab") })
 	if s := screen(); strings.Contains(s, "Rename") || strings.Contains(s, "Close") {
 		t.Fatalf("want only New tab:\n%s", s)
 	}
 	outer.Run("send-keys", "-t", "o", "Escape")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Once the sidebar asks for mouse reporting, tmux's default right-click
