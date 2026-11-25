@@ -101,7 +101,7 @@ func (e *env) start(t *testing.T, task string) Record {
 func (e *env) waitCapture(t *testing.T, r Record, want string) string {
 	t.Helper()
 	var got string
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second) // slow on a loaded Mac
 	for time.Now().Before(deadline) {
 		got, _ = e.tm.Capture(r.PaneID, 50)
 		got = strings.ReplaceAll(got, "\n", "") // long paths wrap at the pane's width
@@ -371,16 +371,18 @@ func writeFile(t *testing.T, path, content string, mode os.FileMode) {
 	}
 }
 
-func TestStartRefusesWhenFull(t *testing.T) {
+// While the laptop is the only Machine, a Full laptop warns and starts.
+func TestStartWarnsWhenFull(t *testing.T) {
 	e := newEnv(t)
 	old := localFull
 	localFull = func() (bool, string, error) { return true, "memory 83% ≥ 80%", nil }
 	t.Cleanup(func() { localFull = old })
-	_, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "t", Tmux: e.tm, SirbPath: sirbBin})
-	if err == nil || err.Error() != "laptop is Full (memory 83% ≥ 80%); stop an agent or use --force" {
-		t.Fatalf("err = %v", err)
+	var notes []string
+	note := func(s string) { notes = append(notes, s) }
+	if _, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "t", Tmux: e.tm, SirbPath: sirbBin, Note: note}); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "t", Tmux: e.tm, SirbPath: sirbBin, Force: true}); err != nil {
-		t.Fatalf("with Force: %v", err)
+	if len(notes) != 1 || notes[0] != "laptop is busy (memory 83% ≥ 80%); starting anyway" {
+		t.Fatalf("notes = %q", notes)
 	}
 }

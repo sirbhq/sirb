@@ -146,13 +146,10 @@ func TestShellPromptUsesSelected(t *testing.T) {
 	}
 }
 
-func TestShellRefusesWhenFull(t *testing.T) {
+func TestShellStartsWhenFull(t *testing.T) {
 	fullLaptop(t)
-	if _, err := runErr(t, "shell", "--worktree"); err == nil || !strings.Contains(err.Error(), "laptop is Full") {
-		t.Fatalf("err = %v", err)
-	}
-	if out, err := runErr(t, "shell", "--worktree", "--force"); err != nil {
-		t.Fatalf("%v\n%s", err, out)
+	if out, err := runErr(t, "shell", "--worktree"); err != nil || !strings.Contains(out, "laptop is busy") {
+		t.Fatalf("want a warning and a tab: %v\n%s", err, out)
 	}
 	// A plain tab costs little: never refused.
 	if out, err := runErr(t, "shell", "--name", "plain"); err != nil {

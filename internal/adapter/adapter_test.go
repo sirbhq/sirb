@@ -388,9 +388,9 @@ func TestPrepareTrustsWorktree(t *testing.T) {
 // Trust questions, as seen on screen in live runs, count as blocked.
 func TestTrustPromptIsBlocked(t *testing.T) {
 	for cli, screen := range map[string]string{
-		"claude": " Quick safety check: Is this a project you created or one you trust?\n ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm · Esc to cancel",
-		"codex":  "  Folder access\n  Trust this folder? Codex can read, edit, and run files here.\n› 1. Trust and continue\n  2. Back to Agent Command Center",
-		"gemini": " │ Do you trust the files in this folder?                    │\n │ ● 1. Trust folder (t-gemini)                               │",
+		"claude":  " Quick safety check: Is this a project you created or one you trust?\n ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm · Esc to cancel",
+		"codex":   "  Folder access\n  Trust this folder? Codex can read, edit, and run files here.\n› 1. Trust and continue\n  2. Back to Agent Command Center",
+		"gemini":  " │ Do you trust the files in this folder?                    │\n │ ● 1. Trust folder (t-gemini)                               │",
 		"gemini ": " │   How would you like to authenticate for this project?   │\n │   ● 1. Sign in with Google                                 │",
 	} {
 		a, _ := Get(strings.TrimSpace(cli))

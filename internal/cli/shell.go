@@ -20,7 +20,7 @@ func init() {
 	c.Flags().String("name", "", "tab name (default: shell, shell-2, ...)")
 	c.Flags().String("dir", "", "start in this directory (default: the current one)")
 	c.Flags().Bool("worktree", false, "open a shell tab in a new Worktree of this repo instead (branch sirb/<name>)")
-	c.Flags().Bool("force", false, "with --worktree: start even when the laptop is Full")
+	c.Flags().Bool("force", false, "with --worktree: skip the busy-laptop check")
 	c.Flags().Bool("prompt", false, "no output: open the tab where the selected tab or Agent is and show it in the dashboard (ctrl+b c)")
 	root.AddCommand(c)
 }

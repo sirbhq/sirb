@@ -52,27 +52,16 @@ func runIn(t *testing.T, stdin string, args ...string) (string, error) {
 	return out.String(), err
 }
 
-func TestNewPromptOffersForceWhenFull(t *testing.T) {
+func TestNewPromptStartsWhenFull(t *testing.T) {
 	fullLaptop(t)
-	out, err := runIn(t, "claude\nfix it\ny\n\n", "new", "--prompt")
+	out, err := runIn(t, "claude\nfix it\n", "new", "--prompt")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if !strings.Contains(out, "laptop is Full (memory ") || !strings.Contains(out, "). Start anyway? [y/N] ") {
-		t.Fatalf("no offer:\n%s", out)
+	if !strings.Contains(out, "laptop is busy (memory ") || strings.Contains(out, "Start anyway") {
+		t.Fatalf("want a warning, no question:\n%s", out)
 	}
 	if _, err := agent.Resolve("fix-it"); err != nil {
 		t.Fatalf("agent not started: %v\n%s", err, out)
-	}
-}
-
-func TestNewPromptFullDeclined(t *testing.T) {
-	fullLaptop(t)
-	out, err := runIn(t, "claude\nfix it\n\n\n", "new", "--prompt")
-	if err == nil || err.Error() != "not started" {
-		t.Fatalf("err = %v\n%s", err, out)
-	}
-	if recs, _ := agent.List(); len(recs) != 0 {
-		t.Fatalf("agents = %v", recs)
 	}
 }

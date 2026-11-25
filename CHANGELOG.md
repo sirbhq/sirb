@@ -4,6 +4,10 @@ All notable changes to sirb are listed here. The format follows [Keep a Changelo
 
 ## [v0.1.1] - 2026-11-25
 
+### Changed
+
+- A Full laptop (80% memory, disk or CPU by default) no longer refuses new Agents: it warns and starts them, until sirb can place Agents on other Machines.
+
 ### Fixed
 
 - Agents no longer stop at "do you trust this folder?": sirb trusts each Agent's own Worktree for Claude Code, Codex and Gemini CLI.

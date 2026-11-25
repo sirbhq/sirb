@@ -32,21 +32,13 @@ var localFull = func() (bool, string, error) {
 	return full, why, nil
 }
 
-// FullError is Start refusing because the laptop is Full; Why says which
-// limit is reached.
-type FullError struct{ Why string }
-
-func (e *FullError) Error() string {
-	return fmt.Sprintf("laptop is Full (%s); stop an agent or use --force", e.Why)
-}
-
 // StartOpts describes one new Agent.
 type StartOpts struct {
 	Dir   string // any directory inside the Workspace
 	CLI   string // "claude", "codex", "gemini", "opencode"
 	Task  string
 	Name  string // optional; defaults to a slug of Task
-	Force bool   // start even when the laptop is Full
+	Force bool   // skip the Full check (no warning)
 	Tmux  *tmux.Client
 	// SirbPath is the sirb binary exec-agent and hooks run. Defaults to the
 	// running executable.
@@ -205,13 +197,16 @@ func start(o StartOpts) (rec Record, err error) {
 			return Record{}, fmt.Errorf("%s is not installed or not on PATH", ad.Binary())
 		}
 	}
+	// While the laptop is the only Machine there is nowhere else to go, so a
+	// Full laptop only warns. ponytail: refuse or place elsewhere once
+	// Owned Machines exist (wave 2).
 	if !o.Force {
 		full, why, err := localFull()
 		if err != nil {
 			return Record{}, err
 		}
-		if full {
-			return Record{}, &FullError{Why: why}
+		if full && o.Note != nil {
+			o.Note(fmt.Sprintf("laptop is busy (%s); starting anyway", why))
 		}
 	}
 	sirb := o.SirbPath

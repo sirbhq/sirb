@@ -64,16 +64,13 @@ func TestShellSetupFailureMessage(t *testing.T) {
 	e.waitCapture(t, r, "setup failed (exit 3); fix .sirb.toml and run: sirb resume "+r.ID())
 }
 
-func TestShellRefusesWhenFull(t *testing.T) {
+func TestShellStartsWhenFull(t *testing.T) {
 	e := newEnv(t)
 	old := localFull
 	localFull = func() (bool, string, error) { return true, "memory 90% ≥ 80%", nil }
 	t.Cleanup(func() { localFull = old })
-	if _, err := StartShell(StartOpts{Dir: e.root, Tmux: e.tm, SirbPath: sirbBin}); err == nil || !strings.Contains(err.Error(), "laptop is Full") {
-		t.Fatalf("err = %v", err)
-	}
-	if _, err := StartShell(StartOpts{Dir: e.root, Force: true, Tmux: e.tm, SirbPath: sirbBin}); err != nil {
-		t.Fatalf("--force: %v", err)
+	if _, err := StartShell(StartOpts{Dir: e.root, Tmux: e.tm, SirbPath: sirbBin}); err != nil {
+		t.Fatalf("a busy laptop only warns: %v", err)
 	}
 }
 

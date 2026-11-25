@@ -36,7 +36,7 @@ Without the dashboard, everything is a plain command. For scripts, `--json` work
 
 | Command | What it does |
 | --- | --- |
-| `sirb new <cli> "<task>"` | Start an Agent (`--name`, `--force` to start even when the laptop is Full) |
+| `sirb new <cli> "<task>"` | Start an Agent (`--name`). If the laptop is Full it still starts, with a warning: until there are other Machines there is nowhere else to put it |
 | `sirb shell` | Open a plain tab: a shell in the current directory (`--dir`), no git needed; start any Agent CLI in it by hand and sirb tracks it (`--name`). `--worktree` opens a shell tab in a new Worktree of this repo instead (branch `sirb/shell`, …; `--force`). See [Tabs](#tabs) |
 | `sirb title <agent> "<text>"` | Name an Agent or tab; the name shows in the sidebar, `ls` and the overview, and sirb no longer takes the title from its Agent CLI. `--clear` (or empty text) goes back to that automatic title; `--selected` names the one selected in the dashboard |
 | `sirb ls` | List Agents and tabs and their Agent State (a tab's CLI shows as `shell`, or `shell→claude` while an Agent CLI runs in it; a plain tab's WORKSPACE is its Place and its BRANCH `-`) |
@@ -82,7 +82,7 @@ When you start `claude`, `codex`, `gemini` or `opencode` in a tab, sirb notices:
 
 Rows carry a title, as in herdr: when an Agent CLI sets the terminal title to what it is working on (Claude Code does), the row reads `shell · Fix the login bug` (`fix-login · …` for an Agent), and `ls` and the overview show it in a TITLE column. A tab's automatic title goes away when its Agent CLI exits. Rename a row with `t` or right click → Rename in the sidebar, or `sirb title`; a name you give is kept until you clear it.
 
-On a plain tab, `stop` closes the shell, `resume` opens a new one in its last directory (`$HOME` if that is gone), `rm` forgets it (there is nothing on disk to delete) and `attach` works as usual. `diff` and `merge` refuse: a plain tab has no Result Branch. A Full laptop never refuses a plain tab.
+On a plain tab, `stop` closes the shell, `resume` opens a new one in its last directory (`$HOME` if that is gone), `rm` forgets it (there is nothing on disk to delete) and `attach` works as usual. `diff` and `merge` refuse: a plain tab has no Result Branch.
 
 `sirb shell --worktree` still opens the older kind of shell tab: a shell in its own new Worktree (branch `sirb/shell`, …), where an Agent CLI's exit commits the Worktree and `diff`/`merge` work as for an Agent.
 
@@ -102,7 +102,7 @@ allow = ["pnpm test", "pnpm lint", "git commit"]
 
 Each `allow` rule is a command prefix: no `(`, `)`, `*` or `?`.
 
-Global settings live in `~/.config/sirb/config.toml` (or `$XDG_CONFIG_HOME/sirb/config.toml`): the thresholds at which the laptop counts as Full and the Headroom to keep free.
+Global settings live in `~/.config/sirb/config.toml` (or `$XDG_CONFIG_HOME/sirb/config.toml`): the thresholds at which the laptop counts as Full (default 80% of memory, disk or CPU; for now a Full laptop only warns) and the Headroom to keep free.
 
 Environment variables:
 
