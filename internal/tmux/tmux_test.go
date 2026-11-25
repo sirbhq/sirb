@@ -304,6 +304,10 @@ func TestClientBinaryIsASirbLinkToTmux(t *testing.T) {
 	if filepath.Base(bin) != "sirb" {
 		t.Fatalf("ClientBinary = %q, want a link named sirb", bin)
 	}
+	// macOS names a process after a symlink's target ("tmux"), so it must be a real file.
+	if fi, err := os.Lstat(bin); err != nil || !fi.Mode().IsRegular() {
+		t.Fatalf("%s is not a regular file: %v", bin, err)
+	}
 	out, err := exec.Command(bin, "-V").Output()
 	if err != nil || !strings.HasPrefix(string(out), "tmux") {
 		t.Fatalf("%s -V = %q, %v", bin, out, err)

@@ -278,9 +278,10 @@ func (c *Client) Swap(a, b string) error {
 }
 
 // ClientBinary is the tmux binary to run for an interactive client (attach,
-// switch-client). It is a symlink named "sirb" in $SIRB_HOME/bin pointing at
-// tmux, so terminals that show the running program in the tab title show
-// "sirb", not "tmux". Any problem falls back to plain "tmux".
+// switch-client). It is a hard link (or, across disks, a copy) of tmux named
+// "sirb" in $SIRB_HOME/bin, so terminals that name a tab after the running
+// program show "sirb", not "tmux". A symlink would not do: macOS names the
+// process after the symlink's target. Any problem falls back to plain "tmux".
 func ClientBinary() string {
 	real, err := exec.LookPath("tmux")
 	if err != nil {
@@ -290,7 +291,12 @@ func ClientBinary() string {
 		return "tmux"
 	}
 	link := filepath.Join(config.Home(), "bin", "sirb")
-	if cur, err := os.Readlink(link); err == nil && cur == real {
+	ri, err := os.Stat(real)
+	if err != nil {
+		return "tmux"
+	}
+	// ponytail: a copy is matched by size only; a same-size tmux upgrade keeps the old copy.
+	if li, err := os.Lstat(link); err == nil && li.Mode().IsRegular() && (os.SameFile(li, ri) || li.Size() == ri.Size()) {
 		return link
 	}
 	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
@@ -298,7 +304,8 @@ func ClientBinary() string {
 	}
 	tmp := link + ".tmp"
 	_ = os.Remove(tmp)
-	if err := os.Symlink(real, tmp); err != nil {
+	if os.Link(real, tmp) != nil && copyFile(real, tmp) != nil {
+		_ = os.Remove(tmp)
 		return "tmux"
 	}
 	if err := os.Rename(tmp, link); err != nil {
@@ -306,4 +313,12 @@ func ClientBinary() string {
 		return "tmux"
 	}
 	return link
+}
+
+func copyFile(src, dst string) error {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(dst, b, 0o755)
 }
