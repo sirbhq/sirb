@@ -242,3 +242,29 @@ func TestSidebarMouse(t *testing.T) {
 		t.Fatalf("selected = %s", m.selected())
 	}
 }
+
+// Taller than the pane: the highlighted row stays on screen, and a click
+// maps through the scroll to the row drawn there.
+func TestSidebarScrolls(t *testing.T) {
+	m := loaded(t, Actions{})
+	m, cmd := step(t, m, tea.WindowSizeMsg{Width: 34, Height: 6})
+	if cmd == nil {
+		t.Fatal("a resize must clear the screen")
+	}
+	for i := 0; i < len(m.recs); i++ {
+		m.cursor = i
+		lines := strings.Split(m.View(), "\n")
+		if len(lines) != 6 {
+			t.Fatalf("cursor %d: %d lines, want 6", i, len(lines))
+		}
+		y := -1
+		for j, l := range lines {
+			if strings.Contains(l, "›") {
+				y = j
+			}
+		}
+		if y < 0 || m.rowAt(y) != i {
+			t.Fatalf("cursor %d: drawn at %d, rowAt = %d\n%s", i, y, m.rowAt(y), strings.Join(lines, "\n"))
+		}
+	}
+}

@@ -43,6 +43,7 @@ type Sidebar struct {
 	machOK bool
 	cursor int
 	width  int
+	height int // 0 until the first WindowSizeMsg: draw everything
 	err    string
 }
 
@@ -110,7 +111,9 @@ func (m Sidebar) moved() tea.Cmd { return m.do(m.act.Select) }
 func (m Sidebar) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width = msg.Width
+		// Clear: lines drawn at the old size would otherwise stay on screen.
+		m.width, m.height = msg.Width, msg.Height
+		return m, tea.ClearScreen
 	case tickMsg:
 		return m, tea.Batch(m.refresh(), tick())
 	case dataMsg:
@@ -213,6 +216,8 @@ func (m Sidebar) click(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 
 // rowAt is the index in m.recs of the row View draws on line y, or -1.
 func (m Sidebar) rowAt(y int) int {
+	lines, cur := m.render()
+	y += m.top(len(lines), cur)
 	line := 1 // WORKSPACES
 	for i := 0; i < len(m.recs); {
 		line++ // the Workspace line
@@ -306,7 +311,29 @@ func bar(pct float64) string {
 	return strings.Repeat("▇", n) + strings.Repeat("▁", 5-n)
 }
 
+// View is render's lines, scrolled to keep the highlighted row on screen
+// when they are taller than the pane.
 func (m Sidebar) View() string {
+	lines, cur := m.render()
+	top := m.top(len(lines), cur)
+	if m.height > 0 && len(lines) > m.height {
+		lines = lines[top : top+m.height]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// top is the first of n lines on screen: 0 when they fit, else the
+// highlighted row (line cur) a third of the way down.
+func (m Sidebar) top(n, cur int) int {
+	if m.height <= 0 || n <= m.height {
+		return 0
+	}
+	return max(0, min(cur-m.height/3, n-m.height))
+}
+
+// render is every line of the sidebar and the line of the highlighted row.
+func (m Sidebar) render() ([]string, int) {
+	cur := 0
 	var b []string
 	b = append(b, m.line(styleHeader.Render("WORKSPACES"), ""))
 	if len(m.recs) == 0 {
@@ -338,6 +365,7 @@ func (m Sidebar) View() string {
 			}
 			if k == m.cursor {
 				mark, name = styleSelected.Render("› "), styleSelected.Render(name)
+				cur = len(b)
 			}
 			b = append(b, m.line(mark+stateStyle(r.State).Render(symbol(r.State))+" "+name, ""))
 			if u := m.use[r.ID()]; u != "" {
@@ -372,5 +400,5 @@ func (m Sidebar) View() string {
 	if m.err != "" {
 		b = append(b, "", m.line(styleError.Render(ansi.Truncate(m.err, m.width-2, "…")), ""))
 	}
-	return strings.Join(b, "\n")
+	return b, cur
 }
