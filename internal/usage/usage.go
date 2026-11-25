@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -174,16 +177,41 @@ func walkTree(pid int, fn func(*process.Process)) error {
 	if err != nil {
 		return err
 	}
+	kids := childPids()
 	var walk func(p *process.Process)
 	walk = func(p *process.Process) {
 		fn(p)
-		kids, _ := p.Children()
-		for _, k := range kids {
-			walk(k)
+		for _, k := range kids[p.Pid] {
+			if c, err := process.NewProcess(k); err == nil {
+				walk(c)
+			}
 		}
 	}
 	walk(root)
 	return nil
+}
+
+// childPids maps each pid to its children's pids, from one `ps` run.
+// gopsutil's Children reads every process's parent one by one, for every
+// process in the tree: seconds on a Mac with a thousand processes.
+func childPids() map[int32][]int32 {
+	out, err := exec.Command("ps", "-axo", "pid=,ppid=").Output()
+	m := map[int32][]int32{}
+	if err != nil {
+		return m
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			continue
+		}
+		pid, err1 := strconv.Atoi(f[0])
+		ppid, err2 := strconv.Atoi(f[1])
+		if err1 == nil && err2 == nil && pid != ppid {
+			m[int32(ppid)] = append(m[int32(ppid)], int32(pid))
+		}
+	}
+	return m
 }
 
 // Proc is one process: its executable name and its argv.
