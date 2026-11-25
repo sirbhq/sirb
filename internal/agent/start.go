@@ -455,7 +455,7 @@ func Exec(id string) error {
 			return err
 		}
 	}
-	penv, pargs, err := ad.Prepare(config.AgentDir(rec.Workspace, rec.Name), cfg.Permissions.Allow, sirb)
+	penv, pargs, err := ad.Prepare(config.AgentDir(rec.Workspace, rec.Name), rec.Root, rec.Worktree, cfg.Permissions.Allow, sirb)
 	if err != nil {
 		return err
 	}

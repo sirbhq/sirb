@@ -52,13 +52,19 @@ import (
 
 type gemini struct{}
 
-func (gemini) Name() string          { return "gemini" }
-func (gemini) Binary() string        { return "gemini" }
-func (gemini) HasHooks() bool        { return true }
+func (gemini) Name() string   { return "gemini" }
+func (gemini) Binary() string { return "gemini" }
+
+// HasHooks is false: Gemini CLI 0.71 skips a system defaults file unless
+// root owns its folder, so the hooks Prepare writes never load. The screen
+// decides, as for Codex.
+// ponytail: hooks again via GEMINI_CLI_HOME (a per-Agent copy of ~/.gemini)
+// if screen watching proves too coarse.
+func (gemini) HasHooks() bool        { return false }
 func (gemini) CountsSubAgents() bool { return false }
 func (gemini) CanPreApprove() bool   { return true }
 
-func (gemini) Prepare(dir string, allow []string, hook string) (map[string]string, []string, error) {
+func (gemini) Prepare(dir, root, worktree string, allow []string, hook string) (map[string]string, []string, error) {
 	if err := checkRules(allow); err != nil {
 		return nil, nil, err
 	}
@@ -73,8 +79,9 @@ func (gemini) Prepare(dir string, allow []string, hook string) (map[string]strin
 		return nil, nil, err
 	}
 	env := map[string]string{"GEMINI_CLI_SYSTEM_DEFAULTS_PATH": sp}
+	args := []string{"--skip-trust"} // trust the Worktree for this session only
 	if len(allow) == 0 {
-		return env, nil, nil
+		return env, args, nil
 	}
 	var b strings.Builder
 	b.WriteString("# Permission Rules from .sirb.toml, written by sirb.\n")
@@ -89,7 +96,7 @@ func (gemini) Prepare(dir string, allow []string, hook string) (map[string]strin
 	if err != nil {
 		return nil, nil, err
 	}
-	return env, []string{"--policy", pp}, nil
+	return env, append(args, "--policy", pp), nil
 }
 
 func (gemini) Command(task string, resume bool, args []string) []string {
@@ -106,6 +113,8 @@ var geminiBlocked = []*regexp.Regexp{
 	regexp.MustCompile(`Allow execution of`),
 	regexp.MustCompile(`Do you want to proceed\?`),
 	regexp.MustCompile(`No, suggest changes \(esc\)`),
+	regexp.MustCompile(`Do you trust the files in this folder\?`),
+	regexp.MustCompile(`How would you like to authenticate`),
 }
 
 func (gemini) Blocked(screen string) bool { return blockedBy(geminiBlocked, screen) }

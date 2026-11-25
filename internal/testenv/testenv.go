@@ -31,6 +31,7 @@ func Main(m *testing.M) int {
 		"SIRB_TMUX_SOCKET":      tag,
 		"XDG_CONFIG_HOME":       filepath.Join(dir, "cfg"),
 		"SIRB_KEYCHAIN_SERVICE": tag,
+		"CLAUDE_CONFIG_DIR":     filepath.Join(dir, "claude"),
 	} {
 		os.Setenv(k, v)
 	}

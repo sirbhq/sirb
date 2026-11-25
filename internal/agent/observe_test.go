@@ -49,6 +49,7 @@ func TestHookBlockedNotifiesOnce(t *testing.T) {
 	sent := captureSends(t)
 	e := newEnv(t)
 	r := e.start(t, "x")
+	waitDone(t, r) // else its done could land between the two blocked
 	for i := 0; i < 2; i++ {
 		if err := Hook(r.ID(), "blocked"); err != nil {
 			t.Fatal(err)
@@ -246,6 +247,7 @@ func TestCommitHappensOutsideLock(t *testing.T) {
 func TestObserveHooksAdapterIgnoresScreen(t *testing.T) {
 	e := newEnv(t)
 	r := e.start(t, "x") // claude has hooks
+	waitDone(t, r)
 	var w Watcher
 	now := time.Now()
 	for _, d := range []time.Duration{0, 20 * time.Second} {
@@ -253,8 +255,8 @@ func TestObserveHooksAdapterIgnoresScreen(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got, _ := Load(r.ID()); got.State != Working {
-		t.Fatalf("state = %s", got.State)
+	if got, _ := Load(r.ID()); got.State != Done {
+		t.Fatalf("the screen changed a hooked Agent's state to %s", got.State)
 	}
 }
 
@@ -408,5 +410,38 @@ func TestObserveSkipsAgentWithoutPane(t *testing.T) {
 	}
 	if got := stateOf(t, r.ID()); got != Working {
 		t.Fatalf("state = %s", got)
+	}
+}
+
+// No hook fires for a question a hooked CLI asks before it starts work (a
+// folder-trust prompt), so the screen still marks it blocked.
+func TestObserveHooksAdapterBlockedOnScreen(t *testing.T) {
+	gitIdentity(t)
+	captureSends(t)
+	e := newEnv(t)
+	r := e.codexRecord(t, "trust", "printf ' Quick safety check\n ❯ No, exit\n   Yes, I trust this folder\n'; sleep 60", Working)
+	if err := Update(r.ID(), func(r *Record) { r.CLI = "claude" }); err != nil {
+		t.Fatal(err)
+	}
+	e.waitCapture(t, r, "trust this folder")
+	var w Watcher
+	if err := w.Observe(e.tm, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := stateOf(t, r.ID()); got != Blocked {
+		t.Fatalf("state = %s", got)
+	}
+}
+
+// waitDone waits for the fake claude's own `sirb hook done`, so a test's
+// hooks do not race it.
+func waitDone(t *testing.T, r Record) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for stateOf(t, r.ID()) != Done {
+		if time.Now().After(deadline) {
+			t.Fatal("the fake claude's done hook never arrived")
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }

@@ -31,7 +31,13 @@
 //     dialog's "Yes, I trust this folder". Working shows "esc to interrupt".
 package adapter
 
-import "regexp"
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+)
 
 type claude struct{}
 
@@ -50,7 +56,7 @@ type claudePermissions struct {
 	Allow []string `json:"allow"`
 }
 
-func (claude) Prepare(dir string, allow []string, hook string) (map[string]string, []string, error) {
+func (claude) Prepare(dir, root, worktree string, allow []string, hook string) (map[string]string, []string, error) {
 	if err := checkRules(allow); err != nil {
 		return nil, nil, err
 	}
@@ -66,6 +72,11 @@ func (claude) Prepare(dir string, allow []string, hook string) (map[string]strin
 		s.Permissions = &claudePermissions{}
 		for _, r := range allow {
 			s.Permissions.Allow = append(s.Permissions.Allow, "Bash("+r+":*)")
+		}
+	}
+	if worktree != "" {
+		if err := trustClaude(worktree); err != nil {
+			return nil, nil, fmt.Errorf("trust %s for claude: %w", worktree, err)
 		}
 	}
 	path, err := writeJSON(dir, "claude-settings.json", s)
@@ -89,3 +100,72 @@ var claudeBlocked = []*regexp.Regexp{
 }
 
 func (claude) Blocked(screen string) bool { return blockedBy(claudeBlocked, screen) }
+
+// claudeConfig is Claude Code's state file, where it keeps trusted folders.
+func claudeConfig() string {
+	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {
+		return filepath.Join(d, ".claude.json")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".claude.json")
+}
+
+// trustClaude marks worktree as trusted in Claude Code's state file, as
+// answering "Yes, I trust this folder" would; Claude has no flag for it.
+// Only that folder's entry changes; everything else is kept as it was.
+// ponytail: read-modify-write; a Claude process saving the file in the same
+// instant can lose its change. Claude has no lock to take.
+func trustClaude(worktree string) error {
+	path := claudeConfig()
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		b, err = []byte("{}"), nil
+	}
+	if err != nil {
+		return err
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(b, &top); err != nil {
+		return err
+	}
+	projects := map[string]map[string]json.RawMessage{}
+	if raw, ok := top["projects"]; ok {
+		if err := json.Unmarshal(raw, &projects); err != nil {
+			return err
+		}
+	}
+	p := projects[worktree]
+	if string(p["hasTrustDialogAccepted"]) == "true" {
+		return nil
+	}
+	if p == nil {
+		p = map[string]json.RawMessage{}
+		projects[worktree] = p
+	}
+	p["hasTrustDialogAccepted"] = json.RawMessage("true")
+	raw, err := json.Marshal(projects)
+	if err != nil {
+		return err
+	}
+	top["projects"] = raw
+	out, err := json.MarshalIndent(top, "", "  ")
+	if err != nil {
+		return err
+	}
+	mode := os.FileMode(0o600)
+	if fi, err := os.Stat(path); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".sirb-tmp"
+	if err := os.WriteFile(tmp, append(out, '\n'), mode); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
+}

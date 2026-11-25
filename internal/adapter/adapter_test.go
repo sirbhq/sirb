@@ -21,7 +21,7 @@ func readClaudeSettings(t *testing.T, allow []string, hook string) (map[string]a
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	_, args, err := a.Prepare(dir, allow, hook)
+	_, args, err := a.Prepare(dir, "", "", allow, hook)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestHookPathWithSpaces(t *testing.T) {
 func TestPrepareNeverLeaksLogin(t *testing.T) {
 	for _, name := range []string{"claude", "codex", "gemini", "opencode"} {
 		a, _ := Get(name)
-		env, _, err := a.Prepare(t.TempDir(), []string{"pnpm test"}, "/x/sirb")
+		env, _, err := a.Prepare(t.TempDir(), "", "", []string{"pnpm test"}, "/x/sirb")
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -136,7 +136,7 @@ func prepare(t *testing.T, name string, allow []string, hook string) (string, ma
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	env, args, err := a.Prepare(dir, allow, hook)
+	env, args, err := a.Prepare(dir, "", "", allow, hook)
 	if err != nil {
 		t.Fatalf("%s.Prepare: %v", name, err)
 	}
@@ -181,7 +181,7 @@ func TestCodexPrepare(t *testing.T) {
 func TestGeminiPrepare(t *testing.T) {
 	dir, env, args := prepare(t, "gemini", []string{"pnpm test", `say "hi"`}, "/x/sirb")
 	policy := filepath.Join(dir, "gemini-policy.toml")
-	if !reflect.DeepEqual(args, []string{"--policy", policy}) {
+	if !reflect.DeepEqual(args, []string{"--skip-trust", "--policy", policy}) {
 		t.Fatalf("args = %q", args)
 	}
 	var p struct {
@@ -209,7 +209,7 @@ func TestGeminiPrepare(t *testing.T) {
 	}
 
 	_, _, args = prepare(t, "gemini", nil, "/x/sirb")
-	if len(args) != 0 {
+	if !reflect.DeepEqual(args, []string{"--skip-trust"}) {
 		t.Fatalf("no rules gave args %q", args)
 	}
 }
@@ -253,7 +253,7 @@ func TestRejectsBadRules(t *testing.T) {
 	for _, name := range []string{"claude", "codex", "gemini", "opencode"} {
 		a, _ := Get(name)
 		for _, rule := range []string{"rm (x)", " ", "rm *", "ls ?"} {
-			_, _, err := a.Prepare(t.TempDir(), []string{"pnpm test", rule}, "/x/sirb")
+			_, _, err := a.Prepare(t.TempDir(), "", "", []string{"pnpm test", rule}, "/x/sirb")
 			if err == nil || !strings.Contains(err.Error(), strconv.Quote(rule)) {
 				t.Errorf("%s.Prepare(%q) err = %v, want one naming the rule", name, rule, err)
 			}
@@ -325,6 +325,77 @@ func TestCommandResumeAndNoTask(t *testing.T) {
 		}
 		if got := a.Command("", false, args); !reflect.DeepEqual(got, w[1]) {
 			t.Errorf("%s no task = %q, want %q", name, got, w[1])
+		}
+	}
+}
+
+// Each CLI is told the Worktree is trusted, so it never stops at a "do you
+// trust this folder?" question.
+func TestPrepareTrustsWorktree(t *testing.T) {
+	fresh := filepath.Join(t.TempDir(), "never-run") // Claude never ran: no folder yet
+	t.Setenv("CLAUDE_CONFIG_DIR", fresh)
+	if _, _, err := (claude{}).Prepare(t.TempDir(), "/r", "/r/wt", nil, "/x/sirb"); err != nil {
+		t.Fatalf("no Claude config folder: %v", err)
+	}
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	state := filepath.Join(cfg, ".claude.json")
+	os.WriteFile(state, []byte(`{"numStartups": 7, "projects": {"/other": {"hasTrustDialogAccepted": false, "x": [1]}}}`), 0o600)
+	root, wt := "/w/my.app", "/h/.sirb/w/my.app/fix"
+
+	claude, _ := Get("claude")
+	if _, _, err := claude.Prepare(t.TempDir(), root, wt, nil, "/x/sirb"); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		NumStartups int
+		Projects    map[string]map[string]any
+	}
+	b, _ := os.ReadFile(state)
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.NumStartups != 7 || got.Projects["/other"]["hasTrustDialogAccepted"] != false || got.Projects["/other"]["x"] == nil {
+		t.Fatalf("other state changed: %s", b)
+	}
+	if got.Projects[wt]["hasTrustDialogAccepted"] != true {
+		t.Fatalf("worktree not trusted: %s", b)
+	}
+
+	codex, _ := Get("codex")
+	_, args, err := codex.Prepare(t.TempDir(), root, wt, nil, "/x/sirb")
+	if err != nil || len(args) != 4 {
+		t.Fatalf("args = %q, %v", args, err)
+	}
+	var c struct {
+		Projects map[string]struct {
+			TrustLevel string `toml:"trust_level"`
+		}
+	}
+	if _, err := toml.Decode(args[3], &c); err != nil {
+		t.Fatalf("-c value %q is not TOML: %v", args[3], err)
+	}
+	if c.Projects[root].TrustLevel != "trusted" || c.Projects[wt].TrustLevel != "trusted" {
+		t.Fatalf("projects = %+v", c.Projects)
+	}
+
+	gemini, _ := Get("gemini")
+	if _, args, _ := gemini.Prepare(t.TempDir(), root, wt, nil, "/x/sirb"); len(args) == 0 || args[0] != "--skip-trust" {
+		t.Fatalf("gemini args = %q", args)
+	}
+}
+
+// Trust questions, as seen on screen in live runs, count as blocked.
+func TestTrustPromptIsBlocked(t *testing.T) {
+	for cli, screen := range map[string]string{
+		"claude": " Quick safety check: Is this a project you created or one you trust?\n ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm · Esc to cancel",
+		"codex":  "  Folder access\n  Trust this folder? Codex can read, edit, and run files here.\n› 1. Trust and continue\n  2. Back to Agent Command Center",
+		"gemini": " │ Do you trust the files in this folder?                    │\n │ ● 1. Trust folder (t-gemini)                               │",
+		"gemini ": " │   How would you like to authenticate for this project?   │\n │   ● 1. Sign in with Google                                 │",
+	} {
+		a, _ := Get(strings.TrimSpace(cli))
+		if !a.Blocked(screen) {
+			t.Errorf("%s: trust prompt not blocked", cli)
 		}
 	}
 }

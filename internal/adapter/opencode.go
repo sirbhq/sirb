@@ -88,7 +88,7 @@ export const SirbPlugin = async () => ({
 export default { id: "sirb", server: SirbPlugin };
 `
 
-func (opencode) Prepare(dir string, allow []string, hook string) (map[string]string, []string, error) {
+func (opencode) Prepare(dir, root, worktree string, allow []string, hook string) (map[string]string, []string, error) {
 	if err := checkRules(allow); err != nil {
 		return nil, nil, err
 	}

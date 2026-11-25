@@ -245,12 +245,17 @@ func (w *Watcher) observeOne(c *tmux.Client, panes map[string]tmux.PaneInfo, r R
 	}
 	// A hand-started Agent CLI in a shell tab has no sirb hooks: the
 	// screen decides, whatever the CLI supports.
-	if ad.HasHooks() && r.CLI != Shell {
-		return nil
-	}
 	screen, err := c.Capture(r.PaneID, captureLines)
 	if err != nil {
 		return wrap(err)
+	}
+	// Hooks report the work, but no hook fires for a question asked before
+	// it starts (a folder-trust prompt): the screen still marks it blocked.
+	if ad.HasHooks() && r.CLI != Shell {
+		if ad.Blocked(screen) {
+			return wrap(set(Blocked))
+		}
+		return nil
 	}
 	h := sha256.Sum256([]byte(screen))
 	prev, known := w.seen[r.ID()]

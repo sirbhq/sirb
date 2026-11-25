@@ -46,7 +46,7 @@ func (codex) HasHooks() bool        { return false }
 func (codex) CountsSubAgents() bool { return false }
 func (codex) CanPreApprove() bool   { return false }
 
-func (codex) Prepare(dir string, allow []string, hook string) (map[string]string, []string, error) {
+func (codex) Prepare(dir, root, worktree string, allow []string, hook string) (map[string]string, []string, error) {
 	if err := checkRules(allow); err != nil {
 		return nil, nil, err
 	}
@@ -59,7 +59,25 @@ func (codex) Prepare(dir string, allow []string, hook string) (map[string]string
 		}
 		items = append(items, string(b))
 	}
-	return nil, []string{"-c", "notify=[" + strings.Join(items, ",") + "]"}, nil
+	// Codex trusts a Worktree through its repo root. A dotted -c key would be
+	// split at the dots in the path, so the whole table is one TOML value;
+	// it lasts for this session and is never saved.
+	var trust []string
+	for _, p := range []string{root, worktree} {
+		if p == "" {
+			continue
+		}
+		q, err := json.Marshal(p) // a JSON string is a valid TOML basic string
+		if err != nil {
+			return nil, nil, err
+		}
+		trust = append(trust, string(q)+`={trust_level="trusted"}`)
+	}
+	args := []string{"-c", "notify=[" + strings.Join(items, ",") + "]"}
+	if len(trust) > 0 {
+		args = append(args, "-c", "projects={"+strings.Join(trust, ",")+"}")
+	}
+	return nil, args, nil
 }
 
 func (codex) Command(task string, resume bool, args []string) []string {
@@ -73,6 +91,7 @@ var codexBlocked = []*regexp.Regexp{
 	regexp.MustCompile(`Would you like to (run the following command|make the following edits)`),
 	regexp.MustCompile(`Press enter to confirm or esc to cancel`),
 	regexp.MustCompile(`No, and tell Codex what to do differently`),
+	regexp.MustCompile(`Trust this folder\?`),
 }
 
 func (codex) Blocked(screen string) bool { return blockedBy(codexBlocked, screen) }

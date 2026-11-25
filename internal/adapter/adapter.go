@@ -17,10 +17,12 @@ type Adapter interface {
 	Name() string   // "claude", "codex", "gemini", "opencode"
 	Binary() string // executable looked up on PATH
 	// Prepare writes files into dir (the Agent's .d dir) and returns extra
-	// env and args. allow holds the Workspace's Permission Rules; hook is the
-	// absolute path to the running sirb binary. It never adds a Provider
-	// Login: exec-agent does that.
-	Prepare(dir string, allow []string, hook string) (env map[string]string, args []string, err error)
+	// env and args. root is the Workspace's repo and worktree the Agent's
+	// Worktree, which Prepare marks as trusted so the CLI never stops at a
+	// "do you trust this folder?" question. allow holds the Workspace's
+	// Permission Rules; hook is the absolute path to the running sirb binary.
+	// It never adds a Provider Login: exec-agent does that.
+	Prepare(dir, root, worktree string, allow []string, hook string) (env map[string]string, args []string, err error)
 	// Command is the full argv: the binary, args (Prepare's), then the
 	// resume flags or the task. The task never parses as a flag: it goes
 	// after "--" or into the CLI's prompt flag as one "--flag=<task>" word.
