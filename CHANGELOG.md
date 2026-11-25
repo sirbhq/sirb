@@ -2,6 +2,16 @@
 
 All notable changes to sirb are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [v0.1.1] - 2026-11-25
+
+### Fixed
+
+- Agents no longer stop at "do you trust this folder?": sirb trusts each Agent's own Worktree for Claude Code, Codex and Gemini CLI.
+- A trust or sign-in question on an Agent's screen shows as blocked, not working or done.
+- Gemini CLI 0.71 ignores sirb's hooks file, so sirb now follows Gemini's state from its screen.
+- Detecting the Agent CLI in a tab takes about 0.1 s instead of several seconds on a busy Mac.
+- A long hostname no longer shows up as a tab title.
+
 ## [v0.1.0] - 2026-11-25
 
 First internal release: the local fleet.
@@ -14,4 +24,5 @@ First internal release: the local fleet.
 - Provider Logins kept in the system keychain; per-Workspace Permission Rules and setup command in `.sirb.toml`.
 - Commands: `new`, `shell`, `title`, `ls`, `attach`, `diff`, `merge`, `stop`, `resume`, `rm`, `fleet`, `auth`, `overview`, `version`, with `--json` output.
 
+[v0.1.1]: https://github.com/sirbhq/sirb/releases/tag/v0.1.1
 [v0.1.0]: https://github.com/sirbhq/sirb/releases/tag/v0.1.0
