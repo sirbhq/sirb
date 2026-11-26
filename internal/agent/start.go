@@ -288,10 +288,11 @@ func start(o StartOpts) (rec Record, err error) {
 	return Launch(o.Tmux, rec, sirb, nil)
 }
 
-// Launch saves rec, whose Worktree gitx.AddWorktree has just made, and opens
+// Launch saves r, whose Worktree gitx.AddWorktree has just made, and opens
 // its tmux window with extraEnv added to its env. Any failure undoes the
 // Worktree, its branch and the record.
-func Launch(c *tmux.Client, rec Record, sirb string, extraEnv map[string]string) (_ Record, err error) {
+func Launch(c *tmux.Client, r Record, sirb string, extraEnv map[string]string) (rec Record, err error) {
+	rec = r
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, rollback(rec))
