@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/sirbhq/sirb/internal/agent"
 	"github.com/sirbhq/sirb/internal/gitx"
@@ -38,7 +40,7 @@ func runDiff(cmd *cobra.Command, args []string) (paged bool, err error) {
 	if rec.Plain() {
 		return false, agent.PlainErr(rec)
 	}
-	if err := agent.Checkpoint(rec); err != nil {
+	if err := checkpoint(cmd, rec); err != nil {
 		return false, err
 	}
 	patch, err := gitx.Diff(rec.Root, rec.Base, rec.Branch)
@@ -59,4 +61,23 @@ func runDiff(cmd *cobra.Command, args []string) (paged bool, err error) {
 		return true, c.Run()
 	}
 	return false, Print(cmd, strings.TrimRight(patch, "\n"), map[string]string{"diff": patch})
+}
+
+// checkpoint gets the Agent's latest work onto its local Result Branch: a
+// commit of its Worktree, or for a remote Agent a fetch. A Machine that can't
+// be reached leaves the work fetched last, and says how old it is.
+func checkpoint(cmd *cobra.Command, rec agent.Record) error {
+	if !rec.Remote() {
+		return agent.Checkpoint(rec)
+	}
+	err := agent.FetchRemote(rec)
+	if err == nil {
+		return nil
+	}
+	at, ok := agent.FetchedAt(rec)
+	if !ok {
+		return fmt.Errorf("%s is unreachable and %s's work was never fetched: %w", rec.Machine, rec.Name, err)
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "%s is unreachable; showing the work fetched %d min ago\n", rec.Machine, int(time.Since(at).Minutes()))
+	return nil
 }

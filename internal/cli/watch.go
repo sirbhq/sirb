@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ func init() {
 				return err
 			}
 			var w agent.Watcher
+			var f agent.Follower
 			logged := map[string]bool{} // errors currently being reported
 			for {
 				// Without a tmux server there is nothing to watch, and this
@@ -31,7 +33,7 @@ func init() {
 				// One error line per Agent; log each only when it first
 				// appears, not every second.
 				now := map[string]bool{}
-				if err := w.Observe(tm, time.Now()); err != nil {
+				if err := errors.Join(w.Observe(tm, time.Now()), f.Follow(tm, time.Now())); err != nil {
 					for _, line := range strings.Split(err.Error(), "\n") {
 						now[line] = true
 						if !logged[line] {

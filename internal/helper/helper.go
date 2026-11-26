@@ -29,22 +29,10 @@ type StartReq struct {
 }
 
 // AgentStatus is one Agent as `sirb helper status` reports it.
-type AgentStatus struct {
-	ID              string
-	State           agent.State
-	Detected, Title string
-	SubAgents       int
-	CPU             float64
-	MemMB           int
-	Tokens          *usage.Tokens
-}
+type AgentStatus = agent.RemoteAgent
 
 // Status is what `sirb helper status` prints.
-type Status struct {
-	Machine usage.MachineStatus
-	Agents  []AgentStatus
-	Version string
-}
+type Status = agent.RemoteStatus
 
 // Helper drives the Machine Helper's tmux server.
 type Helper struct {

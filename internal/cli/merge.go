@@ -54,7 +54,7 @@ func runMerge(cmd *cobra.Command, args []string) error {
 		}
 	}
 	// Whatever the Agent has not committed yet belongs in the merge too.
-	if err := agent.Checkpoint(rec); err != nil {
+	if err := checkpoint(cmd, rec); err != nil {
 		return err
 	}
 	if rec.State == agent.Working {

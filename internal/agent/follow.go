@@ -1,0 +1,233 @@
+package agent
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/sirbhq/sirb/internal/config"
+	"github.com/sirbhq/sirb/internal/remote"
+	"github.com/sirbhq/sirb/internal/tmux"
+	"github.com/sirbhq/sirb/internal/usage"
+)
+
+// RemoteAgent is one Agent as `sirb helper status` reports it (helper.AgentStatus).
+type RemoteAgent struct {
+	ID              string
+	State           State
+	Detected, Title string
+	SubAgents       int
+	CPU             float64
+	MemMB           int
+	Tokens          *usage.Tokens
+}
+
+// RemoteStatus is what `sirb helper status` prints (helper.Status). It lives
+// here because helper imports agent.
+type RemoteStatus struct {
+	Machine usage.MachineStatus
+	Agents  []RemoteAgent
+	Version string
+}
+
+const (
+	pollEvery  = 3 * time.Second
+	lostAfter  = 60 * time.Second
+	fetchEvery = 5 * time.Minute
+)
+
+// Follower keeps the laptop's records of remote Agents in step with their
+// Machines. Poll and Fetch default to ssh; tests stub them.
+type Follower struct {
+	Poll  func(m config.Machine) (RemoteStatus, error)
+	Fetch func(m config.Machine, r Record) error
+
+	polled    map[string]time.Time // last poll per Machine
+	failSince map[string]time.Time // first failed poll since the last answer
+	fetched   map[string]time.Time // last fetch per Agent
+}
+
+func pollSSH(m config.Machine) (RemoteStatus, error) {
+	var st RemoteStatus
+	out, err := remote.Dial(m).Run(nil, remote.HelperPath, "helper", "status")
+	if err == nil {
+		err = json.Unmarshal([]byte(out), &st)
+	}
+	return st, err
+}
+
+func fetchSSH(m config.Machine, r Record) error {
+	_, err := remote.FetchResults(remote.Dial(m), r.Root, r.Workspace, r.Name)
+	return err
+}
+
+type machineCache struct {
+	RemoteStatus
+	PolledAt time.Time `json:"polled_at"`
+}
+
+func machineCachePath(name string) string {
+	return filepath.Join(config.Home(), "machines", name+".json")
+}
+
+// MachineStatus is the Machine's last answer to `helper status` and when it
+// came, from the cache the watcher keeps.
+func MachineStatus(name string) (RemoteStatus, time.Time, bool) {
+	var c machineCache
+	b, err := os.ReadFile(machineCachePath(name))
+	if err != nil || json.Unmarshal(b, &c) != nil {
+		return RemoteStatus{}, time.Time{}, false
+	}
+	return c.RemoteStatus, c.PolledAt, true
+}
+
+// Follow polls, at most every 3s, each Machine with non-stopped remote
+// Agents. An answer sets each Agent's State, SubAgents, Detected and Title,
+// fetches its results on done/blocked and every 5 min, and respawns a dead
+// local attach pane. 60s unanswered, counted from the first failed poll,
+// makes them lost.
+func (f *Follower) Follow(c *tmux.Client, now time.Time) error {
+	if f.polled == nil {
+		f.polled, f.failSince, f.fetched = map[string]time.Time{}, map[string]time.Time{}, map[string]time.Time{}
+	}
+	if f.Poll == nil {
+		f.Poll = pollSSH
+	}
+	if f.Fetch == nil {
+		f.Fetch = fetchSSH
+	}
+	recs, err := List()
+	if err != nil {
+		return err
+	}
+	byMachine := map[string][]Record{}
+	for _, r := range recs {
+		if r.Remote() && r.State != Stopped && r.PaneID != "" {
+			byMachine[r.Machine] = append(byMachine[r.Machine], r)
+		}
+	}
+	var g config.Global
+	if len(byMachine) > 0 {
+		if g, err = config.LoadGlobal(); err != nil {
+			return err
+		}
+	}
+	var errs []error
+	for name, rs := range byMachine {
+		if now.Sub(f.polled[name]) < pollEvery {
+			continue
+		}
+		f.polled[name] = now
+		m, ok := config.FindMachine(g, name)
+		if !ok {
+			errs = append(errs, fmt.Errorf("machine %q is not in the config", name))
+			continue
+		}
+		st, err := f.Poll(m)
+		if err != nil {
+			if _, ok := f.failSince[name]; !ok {
+				f.failSince[name] = now
+			}
+			if now.Sub(f.failSince[name]) >= lostAfter {
+				for _, r := range rs {
+					errs = append(errs, follow(r, func(cur *Record) func() error { return transition(cur, Lost) }))
+				}
+			}
+			continue
+		}
+		delete(f.failSince, name)
+		if b, err := json.Marshal(machineCache{st, now}); err == nil {
+			os.MkdirAll(filepath.Dir(machineCachePath(name)), 0o700)
+			errs = append(errs, os.WriteFile(machineCachePath(name), b, 0o600))
+		}
+		for _, r := range rs {
+			errs = append(errs, f.apply(c, m, r, st, now))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// follow updates r unless it was stopped (or restarted) since List read it.
+func follow(r Record, fn func(*Record) func() error) error {
+	return update(r.ID(), func(cur *Record) func() error {
+		if cur.State == Stopped || cur.PaneID != r.PaneID {
+			return nil
+		}
+		return fn(cur)
+	})
+}
+
+func (f *Follower) apply(c *tmux.Client, m config.Machine, r Record, st RemoteStatus, now time.Time) error {
+	var a *RemoteAgent
+	for i := range st.Agents {
+		if st.Agents[i].ID == r.ID() {
+			a = &st.Agents[i]
+		}
+	}
+	if a == nil {
+		return nil // not on the Machine (yet): nothing to follow
+	}
+	err := follow(r, func(cur *Record) func() error {
+		cur.SubAgents, cur.Detected = a.SubAgents, a.Detected
+		if !cur.TitleSet {
+			cur.Title = a.Title
+		}
+		return transition(cur, a.State)
+	})
+	last, seen := f.fetched[r.ID()]
+	if !seen {
+		f.fetched[r.ID()] = now
+	}
+	if (a.State != r.State && (a.State == Done || a.State == Blocked)) || (seen && now.Sub(last) >= fetchEvery) {
+		f.fetched[r.ID()] = now
+		err = errors.Join(err, f.Fetch(m, r))
+	}
+	if a.State == Stopped {
+		return err
+	}
+	panes, perr := c.Panes()
+	if perr != nil {
+		return errors.Join(err, perr)
+	}
+	if p, ok := panes[r.PaneID]; ok && !p.Dead && p.Agent == r.ID() {
+		return err
+	}
+	sirb, serr := sirbBinary()
+	if serr == nil {
+		_, serr = openWindow(c, r, sirb, nil, nil)
+	}
+	if p, ok := panes[r.PaneID]; serr == nil && ok && p.Dead && p.Agent == r.ID() {
+		serr = c.Kill(r.PaneID)
+	}
+	return errors.Join(err, serr)
+}
+
+// conn dials the Machine a remote record runs on.
+func conn(rec Record) (remote.Conn, error) {
+	m, err := machineFor(rec.Machine)
+	return remote.Dial(m), err
+}
+
+// FetchRemote fetches a remote Agent's Result Branch, Checkpoint and
+// session to the laptop.
+func FetchRemote(rec Record) error {
+	c, err := conn(rec)
+	if err != nil {
+		return err
+	}
+	_, err = remote.FetchResults(c, rec.Root, rec.Workspace, rec.Name)
+	return err
+}
+
+// FetchedAt is when the Agent's results were last fetched.
+func FetchedAt(rec Record) (time.Time, bool) {
+	b, err := os.ReadFile(filepath.Join(config.AgentDir(rec.Workspace, rec.Name), "fetched"))
+	if err != nil {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, string(b))
+	return t, err == nil
+}

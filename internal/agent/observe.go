@@ -150,8 +150,9 @@ func (w *Watcher) Observe(c *tmux.Client, now time.Time) error {
 	var errs []error
 	live := map[string]bool{}
 	for _, r := range recs {
-		// No pane yet: Start is still opening the window.
-		if r.State == Stopped || r.PaneID == "" {
+		// No pane yet: Start is still opening the window. The Follower
+		// owns remote Agents.
+		if r.State == Stopped || r.PaneID == "" || r.Remote() {
 			continue
 		}
 		live[r.ID()] = true

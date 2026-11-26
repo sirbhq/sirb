@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sirbhq/sirb/internal/gitx"
+	"github.com/sirbhq/sirb/internal/remote"
 	"github.com/sirbhq/sirb/internal/tmux"
 )
 
@@ -81,6 +84,11 @@ func Stop(c *tmux.Client, id string) error {
 		}
 		return nil
 	}
+	if rec.Remote() { // first, so a Machine that can't be reached stops nothing
+		if err := helperRun(rec, nil, "stop"); err != nil {
+			return err
+		}
+	}
 	if hasPane {
 		var procs []int
 		if pid, err := c.PanePID(rec.PaneID); err == nil && !pane.Dead {
@@ -92,7 +100,7 @@ func Stop(c *tmux.Client, id string) error {
 		waitExit(procs, exitWait)
 	}
 	var commitErr error
-	if rec.Worktree != "" { // a plain tab has nothing to commit
+	if rec.Worktree != "" && !rec.Remote() { // a plain tab has nothing to commit; the Helper commits a remote one
 		_, commitErr = gitx.CommitAll(rec.Worktree, rec.Branch, "sirb: "+rec.Name+" stopped")
 	}
 	if err := Update(id, func(r *Record) {
@@ -148,7 +156,11 @@ func ResumeWith(c *tmux.Client, id string, extraEnv map[string]string) error {
 	if rec.State != Stopped {
 		return fmt.Errorf("%s is %s, not stopped", id, rec.State)
 	}
-	if _, err := os.Stat(rec.Worktree); err != nil && !rec.Plain() {
+	if rec.Remote() {
+		if err := resumeRemote(rec); err != nil {
+			return err
+		}
+	} else if _, err := os.Stat(rec.Worktree); err != nil && !rec.Plain() {
 		return fmt.Errorf("%s: its Worktree is gone (%s)", id, rec.Worktree)
 	}
 	sirb, err := sirbBinary()
@@ -190,7 +202,7 @@ func ResumeWith(c *tmux.Client, id string, extraEnv map[string]string) error {
 // not an error: there is nothing left to commit. Nor is a plain tab, which
 // has none.
 func Checkpoint(rec Record) error {
-	if rec.Worktree == "" {
+	if rec.Worktree == "" || rec.Remote() { // the Helper checkpoints a remote one
 		return nil
 	}
 	if _, err := os.Stat(rec.Worktree); err != nil {
@@ -209,7 +221,7 @@ func CheckMerged(rec Record) error {
 	if rec.Plain() {
 		return nil
 	}
-	if _, err := os.Stat(rec.Worktree); err == nil {
+	if _, err := os.Stat(rec.Worktree); err == nil && !rec.Remote() {
 		dirty, err := gitx.Dirty(rec.Worktree)
 		if err != nil {
 			return err
@@ -247,6 +259,9 @@ func Remove(c *tmux.Client, id string, deleteBranch, force bool) error {
 			return err
 		}
 	}
+	if rec.Remote() {
+		return removeRemote(c, rec, deleteBranch, force)
+	}
 	if err := Stop(c, id); err != nil {
 		return err
 	}
@@ -282,4 +297,68 @@ func MarkSeen(id string) error {
 			r.UpdatedAt = time.Now()
 		}
 	})
+}
+
+// helperRun runs `sirb helper <verb> <id>` on rec's Machine with stdin in.
+func helperRun(rec Record, in []byte, verb string) error {
+	c, err := conn(rec)
+	if err != nil {
+		return err
+	}
+	_, err = c.Run(bytes.NewReader(in), remote.HelperPath, "helper", verb, rec.ID())
+	return err
+}
+
+// resumeRemote has the Machine Helper resume rec with the Provider Login
+// from the keychain.
+func resumeRemote(rec Record) error {
+	login, err := loginEnv(rec.CLI, os.Stderr)
+	if err != nil {
+		return err
+	}
+	in, err := json.Marshal(struct{ Login map[string]string }{login})
+	if err != nil {
+		return err
+	}
+	return helperRun(rec, in, "resume")
+}
+
+// removeRemote fetches rec's results, has the Helper remove it and its base
+// ref, then drops the local window and record. The local Result Branch stays
+// unless deleteBranch. The remote Worktree path is never touched here: the
+// laptop may have its own file there. An unreachable Machine is refused
+// unless force: its Worktree can't be checked.
+func removeRemote(c *tmux.Client, rec Record, deleteBranch, force bool) error {
+	if err := FetchRemote(rec); err != nil {
+		if !force {
+			return fmt.Errorf("%s is unreachable, so %s's work can't be checked; pass --force to remove it anyway: %w", rec.Machine, rec.Name, err)
+		}
+	} else {
+		if deleteBranch && !force {
+			if err := CheckMerged(rec); err != nil {
+				return err
+			}
+		}
+		if err := helperRun(rec, nil, "rm"); err != nil {
+			return err
+		}
+		if rc, err := conn(rec); err == nil {
+			rc.Run(nil, "git", "--git-dir", remote.RepoPath(rec.Workspace), "update-ref", "-d", "refs/sirb/base/"+rec.Name)
+		}
+	}
+	if rec.PaneID != "" {
+		if panes, err := c.Panes(); err == nil {
+			if p, ok := panes[rec.PaneID]; ok && p.Agent == rec.ID() {
+				if err := c.Kill(rec.PaneID); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if deleteBranch {
+		if out, err := exec.Command("git", "-C", rec.Root, "branch", "-D", rec.Branch).CombinedOutput(); err != nil {
+			return fmt.Errorf("git branch -D %s: %w: %s", rec.Branch, err, strings.TrimSpace(string(out)))
+		}
+	}
+	return Delete(rec.ID())
 }
