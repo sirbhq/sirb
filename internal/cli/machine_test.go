@@ -2,12 +2,21 @@ package cli
 
 import (
 	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/sirbhq/sirb/internal/testenv"
 )
 
 func TestMachineLsJSON(t *testing.T) {
 	isolate(t)
-	if _, err := runErr(t, "machine", "add", "homebox", "--ssh", "me@h", "--max-agents", "3"); err != nil {
+	testenv.FakeSSH(t)
+	helper := filepath.Join(t.TempDir(), "sirb")
+	os.WriteFile(helper, []byte("#!/bin/sh\necho sirb dev\n"), 0o755)
+	if _, err := runErr(t, "machine", "add", "homebox", "--ssh", "me@h", "--max-agents", "3", "--helper", helper); err != nil {
 		t.Fatal(err)
 	}
 	out, err := runErr(t, "machine", "ls", "--json")
@@ -27,5 +36,84 @@ func TestMachineLsJSON(t *testing.T) {
 	out, _ = runErr(t, "machine", "ls", "--json")
 	if out != "[]\n" {
 		t.Fatalf("after rm: %q", out)
+	}
+}
+
+// fakeTools makes a PATH for the fake remote with sh, uname and friends plus
+// fake git/tmux printing the given versions ("" leaves the tool out).
+func fakeTools(t *testing.T, git, tmux string) {
+	t.Helper()
+	bin := t.TempDir()
+	for _, n := range []string{"sh", "env", "uname", "cat", "mkdir", "chmod", "mv"} {
+		p, err := exec.LookPath(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Symlink(p, filepath.Join(bin, n))
+	}
+	if git != "" {
+		os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\necho git version "+git+"\n"), 0o755)
+	}
+	if tmux != "" {
+		os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\necho tmux "+tmux+"\n"), 0o755)
+	}
+	t.Setenv("PATH", bin)
+}
+
+func machineCount(t *testing.T) int {
+	out, _ := runErr(t, "machine", "ls", "--json")
+	return strings.Count(out, `"name"`)
+}
+
+func TestAddReportsWhatIsMissing(t *testing.T) {
+	isolate(t)
+	testenv.FakeSSH(t)
+	for _, c := range []struct{ git, tmux, want string }{
+		{"", "3.4", "git is not installed"},
+		{"2.43.0", "3.2", "tmux 3.2 is too old"},
+	} {
+		fakeTools(t, c.git, c.tmux)
+		out, err := runErr(t, "machine", "add", "box", "--ssh", "me@h")
+		if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "\n") {
+			t.Fatalf("%v %s", err, out)
+		}
+	}
+	if n := machineCount(t); n != 0 {
+		t.Fatal("config written")
+	}
+}
+
+func TestAddUnreachable(t *testing.T) {
+	isolate(t)
+	s := filepath.Join(t.TempDir(), "ssh")
+	os.WriteFile(s, []byte("#!/bin/sh\necho 'Permission denied (publickey)' >&2\nexit 255\n"), 0o755)
+	t.Setenv("SIRB_SSH", s)
+	_, err := runErr(t, "machine", "add", "box", "--ssh", "me@h")
+	if err == nil || !strings.Contains(err.Error(), "ssh me@h") || !strings.Contains(err.Error(), "without a password prompt") {
+		t.Fatal(err)
+	}
+}
+
+func TestAddInstallsHelper(t *testing.T) {
+	isolate(t)
+	home := testenv.FakeSSH(t)
+	helper := filepath.Join(t.TempDir(), "sirb")
+	if out, err := exec.Command("go", "build", "-o", helper, "github.com/sirbhq/sirb/cmd/sirb").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	out, err := runErr(t, "machine", "add", "box", "--ssh", "me@h", "--helper", helper, "--json")
+	if err != nil {
+		t.Fatal(err, out)
+	}
+	var got map[string]string
+	if err := json.Unmarshal([]byte(out), &got); err != nil || got["name"] != "box" || got["ssh"] != "me@h" || got["os"] == "" || got["arch"] == "" {
+		t.Fatalf("%v %s", err, out)
+	}
+	v, err := exec.Command(filepath.Join(home, ".sirb/bin/sirb"), "version", "--json").Output()
+	if err != nil || !strings.Contains(string(v), `"`+Version+`"`) {
+		t.Fatalf("%v %s", err, v)
+	}
+	if machineCount(t) != 1 {
+		t.Fatal("not in config")
 	}
 }
