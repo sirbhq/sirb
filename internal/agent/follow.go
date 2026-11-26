@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/sirbhq/sirb/internal/config"
@@ -47,6 +48,7 @@ const (
 type Follower struct {
 	Poll  func(m config.Machine) (RemoteStatus, error)
 	Fetch func(m config.Machine, r Record) error
+	Rm    func(m config.Machine, id string) error // an Abandoned copy
 
 	polled    map[string]time.Time // last poll per Machine
 	failSince map[string]time.Time // first failed poll since the last answer
@@ -62,6 +64,11 @@ func pollWithin(m config.Machine, d time.Duration) (RemoteStatus, error) {
 		err = json.Unmarshal([]byte(out), &st)
 	}
 	return st, err
+}
+
+func rmSSH(m config.Machine, id string) error {
+	_, err := remote.Dial(m).RunTimeout(pollTimeout, nil, remote.HelperPath, "helper", "rm", id)
+	return err
 }
 
 func fetchSSH(m config.Machine, r Record) error {
@@ -131,39 +138,53 @@ func (f *Follower) Follow(c *tmux.Client, now time.Time) error {
 	if f.Fetch == nil {
 		f.Fetch = fetchSSH
 	}
+	if f.Rm == nil {
+		f.Rm = rmSSH
+	}
 	recs, err := List()
 	if err != nil {
 		return err
 	}
-	byMachine := map[string][]Record{}
+	byMachine, abandoned, names := map[string][]Record{}, map[string][]Record{}, map[string]bool{}
 	for _, r := range recs {
 		if r.Remote() && r.State != Stopped && r.PaneID != "" {
 			byMachine[r.Machine] = append(byMachine[r.Machine], r)
+			names[r.Machine] = true
+		}
+		for _, name := range r.Abandoned {
+			abandoned[name] = append(abandoned[name], r)
+			names[name] = true
 		}
 	}
 	// A Machine with nothing left to follow forgets its outage: a new
 	// Agent there must not be lost at once.
 	for name := range f.polled {
-		if byMachine[name] == nil {
+		if !names[name] {
 			delete(f.polled, name)
 			delete(f.failSince, name)
 		}
 	}
 	var g config.Global
-	if len(byMachine) > 0 {
+	if len(names) > 0 {
 		if g, err = config.LoadGlobal(); err != nil {
 			return err
 		}
 	}
 	var errs []error
-	for name, rs := range byMachine {
+	for name := range names {
+		rs := byMachine[name]
 		if now.Sub(f.polled[name]) < pollEvery {
 			continue
 		}
 		f.polled[name] = now
 		m, ok := config.FindMachine(g, name)
 		if !ok {
-			errs = append(errs, fmt.Errorf("machine %q is not in the config", name))
+			for _, r := range abandoned[name] { // removed: nothing left to clean there
+				errs = append(errs, f.dropOld(config.Machine{Name: name}, r, RemoteStatus{}))
+			}
+			if rs != nil {
+				errs = append(errs, fmt.Errorf("machine %q is not in the config", name))
+			}
 			continue
 		}
 		st, err := f.Poll(m)
@@ -183,8 +204,24 @@ func (f *Follower) Follow(c *tmux.Client, now time.Time) error {
 		for _, r := range rs {
 			errs = append(errs, f.apply(c, m, r, st, now))
 		}
+		for _, r := range abandoned[name] {
+			errs = append(errs, f.dropOld(m, r, st))
+		}
 	}
 	return errors.Join(errs...)
+}
+
+// dropOld runs `helper rm` on m for r's old copy, if m still has it, errors
+// ignored, and takes m off r's Abandoned.
+func (f *Follower) dropOld(m config.Machine, r Record, st RemoteStatus) error {
+	for _, a := range st.Agents {
+		if a.ID == r.ID() {
+			f.Rm(m, r.ID())
+		}
+	}
+	return Update(r.ID(), func(cur *Record) {
+		cur.Abandoned = slices.DeleteFunc(cur.Abandoned, func(n string) bool { return n == m.Name })
+	})
 }
 
 // follow updates r unless it was stopped (or restarted) since List read it.

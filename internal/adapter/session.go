@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -42,15 +44,35 @@ func readFiles(home string, paths []string) (map[string][]byte, error) {
 
 var claudeUnsafe = regexp.MustCompile(`[^A-Za-z0-9]`)
 
-// SaveSession returns ~/.claude/projects/<worktree, every non-alphanumeric
-// character as ->/*.jsonl.
+// claudeDir is ~/.claude/projects/<worktree, every non-alphanumeric
+// character as ->, relative to home.
+func claudeDir(worktree string) string {
+	return ".claude/projects/" + claudeUnsafe.ReplaceAllString(worktree, "-")
+}
+
+// SaveSession returns claudeDir's *.jsonl and, beside each, its <uuid>/
+// dir (tool-results/, subagents/).
 func (claude) SaveSession(home, worktree string) (map[string][]byte, error) {
-	dir := filepath.Join(home, ".claude", "projects", claudeUnsafe.ReplaceAllString(worktree, "-"))
+	dir := filepath.Join(home, claudeDir(worktree))
 	paths, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
 	if err != nil {
 		return nil, err
 	}
+	for _, p := range paths {
+		filepath.WalkDir(strings.TrimSuffix(p, ".jsonl"), func(f string, d fs.DirEntry, err error) error {
+			if err == nil && d.Type().IsRegular() {
+				paths = append(paths, f)
+			}
+			return nil
+		})
+	}
 	return readFiles(home, paths)
+}
+
+// RestoreSession moves claudeDir(old)'s files to claudeDir(new).
+func (claude) RestoreSession(home, old, new string, files map[string][]byte) error {
+	return restoreFiles(home, files, claudeDir(old)+"/", claudeDir(new)+"/",
+		old, new, claudeUnsafe.ReplaceAllString(old, "-"), claudeUnsafe.ReplaceAllString(new, "-"))
 }
 
 // SaveSession returns every ~/.codex/sessions/**/rollout-*.jsonl whose first
@@ -96,6 +118,13 @@ func codexCwd(p string) string {
 	return filepath.Clean(meta.Payload.Cwd)
 }
 
+// RestoreSession: Codex 0.172.0 lists sessions for `resume --last` from its
+// state DB (state_5.sqlite, filled from rollout files once, by a startup
+// backfill), and that a rollout file written later is found is unconfirmed.
+func (codex) RestoreSession(home, old, new string, files map[string][]byte) error {
+	return ErrNoSession
+}
+
 // SaveSession returns ~/.gemini/tmp/<project>/chats/** and .project_root for
 // the project whose .project_root is the Worktree.
 func (gemini) SaveSession(home, worktree string) (map[string][]byte, error) {
@@ -124,8 +153,81 @@ func (gemini) SaveSession(home, worktree string) (map[string][]byte, error) {
 	return readFiles(home, paths)
 }
 
+// RestoreSession writes the files under the project name projects.json gives
+// new (adding an entry, under the old name when no other path has it), with
+// old as new in them, .project_root included.
+func (gemini) RestoreSession(home, old, new string, files map[string][]byte) error {
+	var from string
+	for k := range files {
+		if p := strings.Split(k, "/"); len(p) > 3 && p[0] == ".gemini" && p[1] == "tmp" {
+			from = p[2]
+		}
+	}
+	if from == "" {
+		return ErrNoSession
+	}
+	pjPath := filepath.Join(home, ".gemini", "projects.json")
+	pj := map[string]any{}
+	if b, err := os.ReadFile(pjPath); err == nil {
+		if err := json.Unmarshal(b, &pj); err != nil {
+			return fmt.Errorf("%s: %w", pjPath, err)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	projects, _ := pj["projects"].(map[string]any)
+	if projects == nil {
+		projects = map[string]any{}
+	}
+	name, _ := projects[new].(string)
+	if name == "" {
+		used := map[string]bool{}
+		for _, v := range projects {
+			if s, ok := v.(string); ok {
+				used[s] = true
+			}
+		}
+		name = from
+		for i := 1; used[name]; i++ {
+			name = fmt.Sprintf("%s-%d", from, i)
+		}
+		projects[new] = name
+		pj["projects"] = projects
+		if _, err := writeJSON(filepath.Dir(pjPath), "projects.json", pj); err != nil {
+			return err
+		}
+	}
+	return restoreFiles(home, files, ".gemini/tmp/"+from+"/", ".gemini/tmp/"+name+"/", old, new)
+}
+
 // SaveSession: OpenCode 1.4.7 keeps sessions in an SQLite database
 // (~/.local/share/opencode/opencode.db), not in files sirb can move.
 func (opencode) SaveSession(home, worktree string) (map[string][]byte, error) {
 	return nil, ErrNoSession
+}
+
+func (opencode) RestoreSession(home, old, new string, files map[string][]byte) error {
+	return ErrNoSession
+}
+
+// restoreFiles writes files under home, a key starting with from moved to
+// start with to, each content with repl's old/new pairs replaced. It refuses
+// every key that is absolute or has a ".." before writing any.
+func restoreFiles(home string, files map[string][]byte, from, to string, repl ...string) error {
+	for k := range files {
+		if filepath.IsAbs(k) || slices.Contains(strings.Split(filepath.ToSlash(k), "/"), "..") {
+			return fmt.Errorf("session file %q is not a plain path inside home", k)
+		}
+	}
+	r := strings.NewReplacer(repl...)
+	for k, b := range files {
+		if rest, ok := strings.CutPrefix(k, from); ok {
+			k = to + rest
+		}
+		p := filepath.Join(home, filepath.FromSlash(k))
+		if _, err := writeFile(filepath.Dir(p), filepath.Base(p), []byte(r.Replace(string(b)))); err != nil {
+			return err
+		}
+	}
+	return nil
 }

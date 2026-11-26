@@ -484,15 +484,15 @@ func showIn(c *tmux.Client, agentID, ph string) error {
 	return agent.MarkSeen(agentID)
 }
 
-// Resume resumes a stopped Agent. If its old pane was shown, the old pane
-// goes home and the new one takes its slot.
+// Resume resumes a stopped Agent, or restarts a lost one elsewhere. If its
+// old pane was shown, the old pane goes home and the new one takes its slot.
 func Resume(c *tmux.Client, agentID string) error {
 	rec, err := agent.Load(agentID)
 	if err != nil {
 		return err
 	}
 	// Checked before releasing: a running Agent must stay where it is shown.
-	if rec.State != agent.Stopped {
+	if rec.State != agent.Stopped && rec.State != agent.Lost {
 		return fmt.Errorf("%s is %s, not stopped", agentID, rec.State)
 	}
 	ph, err := release(c, rec.PaneID)

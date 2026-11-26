@@ -150,9 +150,14 @@ func waitExit(pids []int, timeout time.Duration) {
 
 // Resume reopens a stopped Agent's window in its same Worktree; the CLI
 // continues its last session (SIRB_RESUME=1). A shell tab gets a new shell,
-// idle. The old pane, if it is still
+// idle. A lost Agent is restarted elsewhere instead (Restart). The old pane, if it is still
 // there and dead, is closed.
-func Resume(c *tmux.Client, id string) error { return ResumeWith(c, id, nil) }
+func Resume(c *tmux.Client, id string) error {
+	if rec, err := Load(id); err == nil && rec.State == Lost {
+		return Restart(c, id)
+	}
+	return ResumeWith(c, id, nil)
+}
 
 // ResumeWith is Resume with extraEnv added to the window's env (non-secret
 // only, as for Launch).

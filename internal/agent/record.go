@@ -55,17 +55,20 @@ type Record struct {
 	// Title says what the Agent or tab is about: what its Agent CLI set as
 	// the terminal title (glyphs stripped), or, when TitleSet, what the user
 	// named it (sirb title), which the watcher never overwrites.
-	Title     string    `json:"title,omitempty"`
-	TitleSet  bool      `json:"title_set,omitempty"`
-	Machine   string    `json:"machine"`
-	Root      string    `json:"root"`
-	Worktree  string    `json:"worktree"`
-	Branch    string    `json:"branch"`
-	Base      string    `json:"base"`
-	PaneID    string    `json:"pane_id"`
-	State     State     `json:"state"`
-	Seen      bool      `json:"seen"`
-	SubAgents int       `json:"sub_agents"`
+	Title     string `json:"title,omitempty"`
+	TitleSet  bool   `json:"title_set,omitempty"`
+	Machine   string `json:"machine"`
+	Root      string `json:"root"`
+	Worktree  string `json:"worktree"`
+	Branch    string `json:"branch"`
+	Base      string `json:"base"`
+	PaneID    string `json:"pane_id"`
+	State     State  `json:"state"`
+	Seen      bool   `json:"seen"`
+	SubAgents int    `json:"sub_agents"`
+	// Abandoned are Machines still holding a copy of this Agent from before
+	// it was restarted elsewhere; the Follower removes it once one answers.
+	Abandoned []string  `json:"abandoned,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }

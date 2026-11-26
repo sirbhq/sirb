@@ -266,3 +266,32 @@ func TestHungPollDoesNotBlockObserve(t *testing.T) {
 		t.Fatalf("local state = %s", got.State)
 	}
 }
+
+// When the Machine an Agent was restarted away from answers again, the
+// Follower removes the old copy there, once.
+func TestFollowerRemovesOldCopy(t *testing.T) {
+	e, f, rec, _, _, _ := followEnv(t)
+	if err := config.AddMachine(config.Machine{Name: "spare", SSH: "me@spare"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Update(rec.ID(), func(r *Record) { r.Machine, r.Abandoned = "spare", []string{"homebox"} }); err != nil {
+		t.Fatal(err)
+	}
+	var rms []string
+	f.Rm = func(m config.Machine, id string) error {
+		rms = append(rms, m.Name+" "+id)
+		return errors.New("ignored")
+	}
+	t0 := time.Unix(1_000_000, 0)
+	for i := 0; i < 3; i++ {
+		if err := f.Follow(e.tm, t0.Add(time.Duration(i)*5*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(rms) != 1 || rms[0] != "homebox "+rec.ID() {
+		t.Fatalf("rm calls = %v", rms)
+	}
+	if got, _ := Load(rec.ID()); len(got.Abandoned) != 0 || got.Machine != "spare" {
+		t.Fatalf("record = %+v", got)
+	}
+}

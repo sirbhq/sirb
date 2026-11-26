@@ -31,6 +31,8 @@ type startReq struct {
 	Workspace, Name, CLI, Task, Branch, Base string
 	Login                                    map[string]string
 	Resume                                   bool
+	Start, OldWorktree                       string
+	Session                                  map[string][]byte
 }
 
 // startRemote starts rec on Machine m: the base goes over git, the Helper

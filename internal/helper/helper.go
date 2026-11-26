@@ -26,6 +26,12 @@ type StartReq struct {
 	Workspace, Name, CLI, Task, Branch, Base string
 	Login                                    map[string]string
 	Resume                                   bool // continue the CLI's last session
+	// A restart: the Worktree is made at Start (not Base), and Session, the
+	// conversation saved for OldWorktree on another Machine, is restored for
+	// it and continued. When the CLI can't restore it, the Agent starts
+	// fresh with agent.RestartNote added to its Task.
+	Start, OldWorktree string
+	Session            map[string][]byte
 }
 
 // AgentStatus is one Agent as `sirb helper status` reports it.
@@ -60,8 +66,9 @@ func New() (*Helper, error) {
 // Repo is the Workspace's bare repo on this Machine.
 func Repo(ws string) string { return filepath.Join(config.Home(), "repos", ws+".git") }
 
-// Start makes the Agent's Worktree from Base in the Workspace's bare repo on
-// a new Branch and runs its CLI in session a-<ws>-<agent>.
+// Start makes the Agent's Worktree from Base (from Start, for a restart) in
+// the Workspace's bare repo on a new Branch and runs its CLI in session
+// a-<ws>-<agent>.
 func (h *Helper) Start(req StartReq) (agent.Record, error) {
 	id := req.Workspace + "/" + req.Name
 	if err := agent.ValidID(id); err != nil {
@@ -93,18 +100,37 @@ func (h *Helper) Start(req StartReq) (agent.Record, error) {
 		Root: root, Worktree: config.WorktreeDir(req.Workspace, req.Name), Branch: req.Branch,
 		Base: req.Base, State: agent.Working, CreatedAt: now, UpdatedAt: now,
 	}
+	from := req.Base
+	if req.Start != "" {
+		from = req.Start
+	}
+	if err := gitx.AddWorktree(root, rec.Worktree, rec.Branch, from); err != nil {
+		return agent.Record{}, err
+	}
+	undo := func(err error) (agent.Record, error) {
+		return agent.Record{}, errors.Join(err, gitx.RemoveWorktree(root, rec.Worktree),
+			exec.Command("git", "-C", root, "branch", "-D", rec.Branch).Run())
+	}
+	if len(req.Session) > 0 {
+		home, err := os.UserHomeDir()
+		if err == nil {
+			err = ad.RestoreSession(home, req.OldWorktree, rec.Worktree, req.Session)
+		}
+		if errors.Is(err, adapter.ErrNoSession) {
+			rec.Task += agent.RestartNote
+		} else if err != nil {
+			return undo(fmt.Errorf("restore the conversation: %w", err))
+		}
+		req.Resume = err == nil
+	}
 	env := map[string]string{}
 	if req.Resume {
 		env["SIRB_RESUME"] = "1"
 	}
-	if err := gitx.AddWorktree(root, rec.Worktree, rec.Branch, rec.Base); err != nil {
-		return agent.Record{}, err
-	}
 	// After the checkout, so a big one can't use up loginTimeout.
 	wait, err := serveLogin(req.Login, env)
 	if err != nil {
-		return agent.Record{}, errors.Join(err, gitx.RemoveWorktree(root, rec.Worktree),
-			exec.Command("git", "-C", root, "branch", "-D", rec.Branch).Run())
+		return undo(err)
 	}
 	if rec, err = agent.Launch(h.Tmux, rec, h.Sirb, env); err != nil {
 		return rec, errors.Join(err, wait(false))

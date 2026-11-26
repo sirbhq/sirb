@@ -37,6 +37,11 @@ type Adapter interface {
 	// by path relative to home, so the Agent can continue elsewhere.
 	// ErrNoSession when the CLI keeps none sirb can move.
 	SaveSession(home, worktree string) (map[string][]byte, error)
+	// RestoreSession writes files (SaveSession's, from oldWorktree on
+	// another home) under home where the CLI looks for newWorktree's
+	// conversation, with oldWorktree as newWorktree inside them, so the
+	// CLI's own resume finds it. ErrNoSession when the CLI can't be made to.
+	RestoreSession(home, oldWorktree, newWorktree string, files map[string][]byte) error
 }
 
 var all = []Adapter{claude{}, codex{}, gemini{}, opencode{}}

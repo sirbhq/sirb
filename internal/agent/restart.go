@@ -1,0 +1,229 @@
+package agent
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sirbhq/sirb/internal/adapter"
+	"github.com/sirbhq/sirb/internal/config"
+	"github.com/sirbhq/sirb/internal/gitx"
+	"github.com/sirbhq/sirb/internal/remote"
+	"github.com/sirbhq/sirb/internal/tmux"
+)
+
+// RestartNote ends the Task of an Agent restarted without its conversation.
+const RestartNote = "\n\n(Restarted from a Checkpoint: earlier work is already in this Worktree.)"
+
+// Restart starts a lost Agent again on a Machine Placement picks, the lost
+// one excluded: its Worktree at its latest Checkpoint (else its fetched
+// Result Branch), its CLI continuing the saved conversation when there is
+// one it can restore, else starting fresh on its Task plus RestartNote.
+// Name, Branch and Base stay. The old copy is left alone until its Machine
+// answers again; then the Follower removes it (Record.Abandoned).
+func Restart(c *tmux.Client, id string) error { return restart(c, id, os.Stderr) }
+
+func restart(c *tmux.Client, id string, warn io.Writer) error {
+	rec, err := Load(id)
+	if err != nil {
+		return err
+	}
+	if rec.State != Lost {
+		return fmt.Errorf("%s is %s, not lost", id, rec.State)
+	}
+	start, err := startCommit(rec)
+	if err != nil {
+		return err
+	}
+	files, err := savedSession(rec.Root, rec.Name)
+	if err != nil {
+		return err
+	}
+	g, err := config.LoadGlobal()
+	if err != nil {
+		return err
+	}
+	skip := append([]string{rec.Machine}, rec.Abandoned...)
+	g.Machines = slices.DeleteFunc(slices.Clone(g.Machines), func(m config.Machine) bool { return slices.Contains(skip, m.Name) })
+	on, why, err := placeNew(g)
+	if err != nil {
+		on = config.Laptop
+	}
+	if why != "" {
+		fmt.Fprintln(warn, why)
+	}
+	sirb, err := sirbBinary()
+	if err != nil {
+		return err
+	}
+	next := rec
+	next.Machine, next.State, next.Detected, next.Seen, next.SubAgents = on, Working, "", false, 0
+	next.Abandoned, next.UpdatedAt = append(slices.Clone(rec.Abandoned), rec.Machine), time.Now()
+	task := strings.TrimSuffix(rec.Task, RestartNote)
+	var resumed bool
+	var undo func() error
+	var env map[string]string
+	if on == config.Laptop {
+		next.Worktree = config.WorktreeDir(rec.Workspace, rec.Name)
+		resumed, undo, err = restartLocal(next, start, rec.Worktree, files)
+		if resumed {
+			env = map[string]string{"SIRB_RESUME": "1"}
+		}
+	} else {
+		var m config.Machine
+		if m, err = machineFor(on); err == nil {
+			next.Worktree, resumed, undo, err = restartRemote(m, next, task, start, rec.Worktree, files)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	next.Task = task
+	if !resumed {
+		next.Task += RestartNote
+		fmt.Fprintf(warn, "no saved conversation for %s; restarted with its task only\n", id)
+	}
+	if err = Save(next); err == nil {
+		_, err = openWindow(c, next, sirb, env, nil)
+	}
+	if err != nil {
+		return errors.Join(err, Save(rec), undo())
+	}
+	if rec.PaneID != "" {
+		if panes, err := c.Panes(); err == nil && panes[rec.PaneID].Agent == id {
+			c.Kill(rec.PaneID) // its ssh to the lost Machine
+		}
+	}
+	return nil
+}
+
+func git(dir string, args ...string) (string, error) {
+	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(string(out)))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// startCommit is the fetched Checkpoint, unless the fetched Result Branch
+// has commits it lacks; then that branch's tip (Base when none was fetched).
+func startCommit(rec Record) (string, error) {
+	tip, err := git(rec.Root, "rev-parse", "--verify", "-q", "refs/heads/"+rec.Branch+"^{commit}")
+	if err != nil {
+		tip = rec.Base
+	}
+	cp, err := git(rec.Root, "rev-parse", "--verify", "-q", "refs/sirb/checkpoints/"+rec.Name+"^{commit}")
+	if err == nil && exec.Command("git", "-C", rec.Root, "merge-base", "--is-ancestor", tip, cp).Run() == nil {
+		return cp, nil
+	}
+	return tip, nil
+}
+
+// savedSession reads the fetched refs/sirb/sessions/<name>: its files, keyed
+// by path relative to the CLI's home; nil when there is none.
+func savedSession(root, name string) (map[string][]byte, error) {
+	ref := "refs/sirb/sessions/" + name
+	if _, err := git(root, "rev-parse", "--verify", "-q", ref); err != nil {
+		return nil, nil
+	}
+	out, err := exec.Command("git", "-C", root, "ls-tree", "-r", "-z", ref).Output()
+	if err != nil {
+		return nil, fmt.Errorf("git ls-tree %s: %w", ref, err)
+	}
+	files := map[string][]byte{}
+	for _, e := range strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+		meta, path, ok := strings.Cut(e, "\t")
+		if f := strings.Fields(meta); ok && len(f) == 3 && f[1] == "blob" {
+			b, err := exec.Command("git", "-C", root, "cat-file", "blob", f[2]).Output()
+			if err != nil {
+				return nil, fmt.Errorf("git cat-file %s: %w", f[2], err)
+			}
+			files[path] = b
+		}
+	}
+	return files, nil
+}
+
+// restartLocal makes rec's Worktree on the laptop at start (its Branch moved
+// there: start holds the fetched tip), copies the Extra Files and restores
+// files into the user's home. undo removes the Worktree again.
+func restartLocal(rec Record, start, old string, files map[string][]byte) (resumed bool, undo func() error, err error) {
+	if _, err := git(rec.Root, "branch", "-f", rec.Branch, start); err != nil {
+		return false, nil, err
+	}
+	if _, err := git(rec.Root, "worktree", "add", rec.Worktree, rec.Branch); err != nil {
+		return false, nil, err
+	}
+	undo = func() error { return gitx.RemoveWorktree(rec.Root, rec.Worktree) }
+	if cfg, err := config.LoadWorkspace(rec.Root); err == nil {
+		for _, f := range cfg.Sync.ExtraFiles {
+			copyExtra(rec.Root, rec.Worktree, f) // best effort, as at start
+		}
+	}
+	if len(files) == 0 {
+		return false, undo, nil
+	}
+	ad, err := adapter.Get(rec.CLI)
+	if err != nil {
+		return false, nil, errors.Join(err, undo())
+	}
+	home, err := sessionHome()
+	if err == nil {
+		err = ad.RestoreSession(home, old, rec.Worktree, files)
+	}
+	if errors.Is(err, adapter.ErrNoSession) {
+		return false, undo, nil
+	}
+	if err != nil {
+		return false, nil, errors.Join(fmt.Errorf("restore the conversation: %w", err), undo())
+	}
+	return true, undo, nil
+}
+
+// restartRemote has m's Helper start rec at start, restoring files when
+// there are any. resumed is false when it couldn't: then the Helper adds
+// RestartNote to the Task itself. undo runs `helper rm` there.
+func restartRemote(m config.Machine, rec Record, task, start, old string, files map[string][]byte) (worktree string, resumed bool, undo func() error, err error) {
+	c := remote.Dial(m)
+	if err := remote.PushBase(c, rec.Root, rec.Workspace, rec.Name, start); err != nil {
+		return "", false, nil, err
+	}
+	if err := syncExtra(c, rec.Root, rec); err != nil {
+		return "", false, nil, err
+	}
+	if err := syncProfile(c, rec.CLI); err != nil {
+		return "", false, nil, err
+	}
+	login, err := loginEnv(rec.CLI, os.Stderr)
+	if err != nil {
+		return "", false, nil, err
+	}
+	if len(files) == 0 {
+		task += RestartNote
+	}
+	in, err := json.Marshal(startReq{Workspace: rec.Workspace, Name: rec.Name, CLI: rec.CLI, Task: task,
+		Branch: rec.Branch, Base: rec.Base, Login: login, Start: start, OldWorktree: old, Session: files})
+	if err != nil {
+		return "", false, nil, err
+	}
+	out, err := c.Run(bytes.NewReader(in), remote.HelperPath, "helper", "start")
+	undo = func() error {
+		_, err := c.Run(nil, remote.HelperPath, "helper", "rm", rec.ID())
+		return err
+	}
+	if err != nil {
+		return "", false, nil, err
+	}
+	var r Record
+	if err := json.Unmarshal([]byte(out), &r); err != nil || r.Worktree == "" {
+		return "", false, nil, errors.Join(fmt.Errorf("machine %s: helper start: %v", m.Name, err), undo())
+	}
+	return r.Worktree, len(files) > 0 && r.Task == task, undo, nil
+}
