@@ -51,6 +51,11 @@ func transition(r *Record, to State) func() error {
 	}
 	rec := *r
 	return func() error {
+		// First, so the user hears of it before any git work.
+		if to == Blocked && from != Lost { // back from lost: it already notified
+			// A failed notification is not worth reporting.
+			_ = send(name+" needs you", ws)
+		}
 		var err error
 		if worktree != "" { // a plain tab or remote Agent: nothing to commit here
 			if _, cerr := gitx.CommitAll(worktree, branch, fmt.Sprintf("sirb: %s %s", name, to)); cerr != nil {
@@ -59,10 +64,6 @@ func transition(r *Record, to State) func() error {
 			if to != Stopped {
 				err = errors.Join(err, saveCheckpoint(rec))
 			}
-		}
-		if to == Blocked && from != Lost { // back from lost: it already notified
-			// A failed notification is not worth reporting.
-			_ = send(name+" needs you", ws)
 		}
 		return err
 	}
@@ -419,9 +420,9 @@ func (w *Watcher) checkpointEvery(r Record, now time.Time) error {
 // sessionHome is where Agent CLIs keep their conversations. Tests replace it.
 var sessionHome = os.UserHomeDir
 
-// saveCheckpoint writes rec's Worktree to refs/sirb/checkpoints/<name> and its
-// Agent CLI's conversation, if it keeps one sirb can move, to
-// refs/sirb/sessions/<name>. A remote Agent is the Machine Helper's to
+// saveCheckpoint writes rec's Worktree to refs/sirb/checkpoints/<name> and, on
+// a Machine Helper, its Agent CLI's conversation, if it keeps one sirb can
+// move, to refs/sirb/sessions/<name>. A remote Agent is the Machine Helper's to
 // checkpoint; a missing Worktree has nothing left to save.
 func saveCheckpoint(rec Record) error {
 	if rec.Worktree == "" || rec.Remote() || rec.State == Stopped {
@@ -432,6 +433,11 @@ func saveCheckpoint(rec Record) error {
 	}
 	if _, _, err := gitx.CheckpointRef(rec.Worktree, rec.Name); err != nil {
 		return fmt.Errorf("checkpoint %s: %w", rec.ID(), err)
+	}
+	if !OnHelper() {
+		// Only a remote Agent can be lost and need its conversation
+		// elsewhere; the laptop's repo is spared a blob every 5 minutes.
+		return nil
 	}
 	cli := rec.CLI
 	if cli == Shell {

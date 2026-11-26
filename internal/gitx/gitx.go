@@ -129,25 +129,27 @@ func snapshotTree(dir string, timeout time.Duration) (string, error) {
 
 // CheckpointRef writes worktree's full state, untracked non-ignored files
 // included, as a commit whose parent is HEAD to refs/sirb/checkpoints/<agent>.
-// It writes nothing (changed false) when that tree is already the ref's. The
-// branch, the real index and the files are left untouched.
+// It writes nothing (changed false) when the ref already holds that tree on
+// that HEAD, or when HEAD has no commit yet. The branch, the real index and
+// the files are left untouched.
 func CheckpointRef(worktree, agent string) (sha string, changed bool, err error) {
 	unlock, err := lockWorktree(worktree)
 	if err != nil {
 		return "", false, err
 	}
 	defer unlock()
+	head, err := runTimeout(commitTimeout, worktree, nil, "rev-parse", "--verify", "-q", "HEAD")
+	if err != nil {
+		return "", false, nil // unborn HEAD: nothing to be a child of
+	}
+	head = strings.TrimSpace(head)
 	ref := "refs/sirb/checkpoints/" + agent
 	tree, err := snapshotTree(worktree, commitTimeout)
 	if err != nil {
 		return "", false, err
 	}
-	if old, ok := refTree(worktree, ref); ok && old.tree == tree {
+	if old, ok := refTree(worktree, ref); ok && old.tree == tree && old.parents == head {
 		return old.sha, false, nil
-	}
-	head, err := out(worktree, "rev-parse", "HEAD")
-	if err != nil {
-		return "", false, err
 	}
 	sha, err = commitRef(worktree, ref, tree, "sirb: "+agent+" checkpoint", head)
 	return sha, err == nil, err
@@ -201,17 +203,17 @@ func SessionRef(worktree, agent string, files map[string][]byte) (changed bool, 
 	return err == nil, err
 }
 
-type commitTree struct{ sha, tree string }
+type commitTree struct{ sha, tree, parents string }
 
-// refTree returns the commit ref points at and its tree; false when ref
-// does not exist.
+// refTree returns the commit ref points at, its tree and its parents
+// (space-separated); false when ref does not exist.
 func refTree(dir, ref string) (commitTree, bool) {
-	s, err := runTimeout(commitTimeout, dir, nil, "rev-parse", "-q", ref, ref+"^{tree}")
+	s, err := runTimeout(commitTimeout, dir, nil, "log", "-1", "--format=%H %T %P", ref, "--")
 	f := strings.Fields(s)
-	if err != nil || len(f) != 2 {
+	if err != nil || len(f) < 2 {
 		return commitTree{}, false
 	}
-	return commitTree{f[0], f[1]}, true
+	return commitTree{f[0], f[1], strings.Join(f[2:], " ")}, true
 }
 
 // commitRef commits tree with parents and points ref at it. Like CommitAll it

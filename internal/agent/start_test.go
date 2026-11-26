@@ -60,6 +60,10 @@ func newEnv(t *testing.T) *env {
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")
 	t.Setenv("SIRB_HOME", home)
+	// The tmux server, and every hook its panes run, inherit this: no test
+	// reads the real home (Agent CLI conversations, ~/.gitconfig).
+	t.Setenv("HOME", filepath.Join(tmp, "user"))
+	gitIdentity(t)
 	suffix := fmt.Sprintf("%d", rand.Int63())
 	t.Setenv("SIRB_KEYCHAIN_SERVICE", "sirb-test-"+suffix)
 

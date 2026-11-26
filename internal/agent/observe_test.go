@@ -482,6 +482,15 @@ func fakeSessionHome(t *testing.T) string {
 }
 
 func TestWatcherCheckpointsEveryFiveMinutes(t *testing.T) {
+	testCheckpointsEveryFiveMinutes(t, false)
+}
+
+// On a Machine Helper the Checkpoint also saves the conversation.
+func TestHelperWatcherSavesSession(t *testing.T) {
+	testCheckpointsEveryFiveMinutes(t, true)
+}
+
+func testCheckpointsEveryFiveMinutes(t *testing.T, onHelper bool) {
 	gitIdentity(t)
 	home := fakeSessionHome(t)
 	e := newEnv(t)
@@ -498,6 +507,9 @@ func TestWatcherCheckpointsEveryFiveMinutes(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(home, conv), "{}\n", 0o644)
 
+	if onHelper {
+		t.Setenv("SIRB_HELPER", "1") // after Start: only this Watcher is the helper
+	}
 	var w Watcher
 	t0 := time.Now()
 	if err := w.Observe(e.tm, t0); err != nil {
@@ -519,7 +531,11 @@ func TestWatcherCheckpointsEveryFiveMinutes(t *testing.T) {
 	if got := sh(t, e.root, "git", "show", cp+":wip.txt"); got != "wip" {
 		t.Fatalf("wip.txt = %q", got)
 	}
-	if got := sh(t, e.root, "git", "show", ss+":"+filepath.ToSlash(conv)); got != "{}" {
+	if !onHelper {
+		if refSHA(t, e.root, ss) != "" {
+			t.Fatal("the laptop saved a session ref")
+		}
+	} else if got := sh(t, e.root, "git", "show", ss+":"+filepath.ToSlash(conv)); got != "{}" {
 		t.Fatalf("session = %q", got)
 	}
 	session := refSHA(t, e.root, ss)

@@ -51,6 +51,7 @@ func setup(t *testing.T) string {
 	t.Helper()
 	tmp := t.TempDir()
 	t.Setenv("SIRB_HOME", filepath.Join(tmp, "home"))
+	t.Setenv("HOME", filepath.Join(tmp, "user")) // hooks never see the real home
 	sock := fmt.Sprintf("sirb-helper-%d", rand.Int63())
 	t.Setenv("SIRB_TMUX_SOCKET", sock)
 	t.Cleanup(func() { exec.Command("tmux", "-L", sock, "kill-server").Run() })

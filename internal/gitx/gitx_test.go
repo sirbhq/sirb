@@ -682,6 +682,29 @@ func TestCheckpointRefLeavesWorktreeAlone(t *testing.T) {
 	if err != nil || changed || sha2 != sha {
 		t.Fatalf("second call: sha=%s changed=%v err=%v", sha2, changed, err)
 	}
+
+	// A commit of the same tree (CommitAll on done) moves the parent.
+	git(t, dir, "add", "-A")
+	git(t, dir, "commit", "-q", "-m", "done")
+	c := head(t, dir)
+	sha3, changed, err := CheckpointRef(dir, "x")
+	if err != nil || !changed {
+		t.Fatalf("after commit: changed=%v err=%v", changed, err)
+	}
+	if p := strings.TrimSpace(git(t, dir, "rev-parse", sha3+"^")); p != c {
+		t.Fatalf("parent %s, want new HEAD %s", p, c)
+	}
+	if _, changed, err := CheckpointRef(dir, "x"); err != nil || changed {
+		t.Fatalf("again: changed=%v err=%v", changed, err)
+	}
+}
+
+func TestCheckpointRefUnbornHEAD(t *testing.T) {
+	dir := initRepo(t)
+	write(t, dir, "a.txt", "a\n")
+	if sha, changed, err := CheckpointRef(dir, "x"); err != nil || changed || sha != "" {
+		t.Fatalf("sha=%q changed=%v err=%v", sha, changed, err)
+	}
 }
 
 func TestSessionRef(t *testing.T) {
