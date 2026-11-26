@@ -66,9 +66,9 @@ func TestShellSetupFailureMessage(t *testing.T) {
 
 func TestShellStartsWhenFull(t *testing.T) {
 	e := newEnv(t)
-	old := localFull
-	localFull = func() (bool, string, error) { return true, "memory 90% ≥ 80%", nil }
-	t.Cleanup(func() { localFull = old })
+	old := laptopStatus
+	laptopStatus = func() (usage.MachineStatus, error) { return usage.MachineStatus{MemPct: 90, MemAvailGB: 32}, nil }
+	t.Cleanup(func() { laptopStatus = old })
 	if _, err := StartShell(StartOpts{Dir: e.root, Tmux: e.tm, SirbPath: sirbBin}); err != nil {
 		t.Fatalf("a busy laptop only warns: %v", err)
 	}

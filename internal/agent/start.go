@@ -18,20 +18,10 @@ import (
 	"github.com/sirbhq/sirb/internal/gitx"
 	"github.com/sirbhq/sirb/internal/handoff"
 	"github.com/sirbhq/sirb/internal/logins"
+	"github.com/sirbhq/sirb/internal/place"
 	"github.com/sirbhq/sirb/internal/tmux"
-	"github.com/sirbhq/sirb/internal/usage"
 	"github.com/sirbhq/sirb/internal/workspace"
 )
-
-// localFull reports whether the laptop is Full and why. Tests replace it.
-var localFull = func() (bool, string, error) {
-	g, err := config.LoadGlobal()
-	if err != nil {
-		return false, "", err
-	}
-	full, why := usage.LocalFull(g)
-	return full, why, nil
-}
 
 // StartOpts describes one new Agent.
 type StartOpts struct {
@@ -40,8 +30,7 @@ type StartOpts struct {
 	Task  string
 	Name  string // optional; defaults to a slug of Task
 	Force bool   // skip the Full check (no warning)
-	// On is the Owned Machine to run on; "" or "laptop" is the laptop.
-	// ponytail: "" means Placement once Task 10 lands.
+	// On is the Machine to run on; "" lets Placement choose.
 	On   string
 	Tmux *tmux.Client
 	// SirbPath is the sirb binary exec-agent and hooks run. Defaults to the
@@ -215,6 +204,18 @@ func start(o StartOpts) (rec Record, err error) {
 		return Record{}, err
 	}
 	shell := o.CLI == Shell
+	if o.On == "" && !o.Force {
+		o.On = config.Laptop
+		if g, err := config.LoadGlobal(); err != nil {
+			return Record{}, err
+		} else if laptop, owned, err := candidates(g); err == nil {
+			var why string
+			o.On, why = place.Choose(g, laptop, owned)
+			if why != "" {
+				note(why)
+			}
+		}
+	}
 	var m config.Machine
 	onMachine := o.On != "" && o.On != config.Laptop
 	if onMachine {
@@ -229,18 +230,6 @@ func start(o StartOpts) (rec Record, err error) {
 		}
 		if _, err := exec.LookPath(ad.Binary()); err != nil && !onMachine {
 			return Record{}, fmt.Errorf("%s is not installed or not on PATH", ad.Binary())
-		}
-	}
-	// While the laptop is the only Machine there is nowhere else to go, so a
-	// Full laptop only warns. ponytail: refuse or place elsewhere once
-	// Owned Machines exist (wave 2).
-	if !o.Force && !onMachine {
-		full, why, err := localFull()
-		if err != nil {
-			return Record{}, err
-		}
-		if full && o.Note != nil {
-			o.Note(fmt.Sprintf("laptop is busy (%s); starting anyway", why))
 		}
 	}
 	sirb := o.SirbPath

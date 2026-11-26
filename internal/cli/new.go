@@ -24,7 +24,7 @@ func init() {
 		RunE: runNew,
 	}
 	c.Flags().String("name", "", "Agent name (default: from the task)")
-	c.Flags().String("on", "", "the Machine to run the Agent on (default: the laptop)")
+	c.Flags().String("on", "", "the Machine to run the Agent on (default: chosen by Placement)")
 	c.Flags().Bool("force", false, "skip the busy-laptop check")
 	c.Flags().Bool("prompt", false, "ask for the CLI and the task, then show the Agent in the dashboard")
 	root.AddCommand(c)

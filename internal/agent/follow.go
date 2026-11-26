@@ -53,9 +53,11 @@ type Follower struct {
 	fetched   map[string]time.Time // last fetch per Agent
 }
 
-func pollSSH(m config.Machine) (RemoteStatus, error) {
+func pollSSH(m config.Machine) (RemoteStatus, error) { return pollWithin(m, pollTimeout) }
+
+func pollWithin(m config.Machine, d time.Duration) (RemoteStatus, error) {
 	var st RemoteStatus
-	out, err := remote.Dial(m).RunTimeout(pollTimeout, nil, remote.HelperPath, "helper", "status")
+	out, err := remote.Dial(m).RunTimeout(d, nil, remote.HelperPath, "helper", "status")
 	if err == nil {
 		err = json.Unmarshal([]byte(out), &st)
 	}

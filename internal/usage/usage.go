@@ -82,6 +82,17 @@ func LocalFull(g config.Global) (full bool, reason string) {
 	if err != nil {
 		return false, ""
 	}
+	if full, reason := Full(m, g); full {
+		return full, reason
+	}
+	if m.MemAvailGB < g.Headroom.MemoryGB {
+		return true, fmt.Sprintf("free memory %.1f GB < %.0f GB headroom", m.MemAvailGB, g.Headroom.MemoryGB)
+	}
+	return false, ""
+}
+
+// Full reports whether m is over a Full threshold, and which one.
+func Full(m MachineStatus, g config.Global) (bool, string) {
 	switch {
 	case m.MemPct >= g.Full.Memory:
 		return true, fmt.Sprintf("memory %.0f%% ≥ %.0f%%", m.MemPct, g.Full.Memory)
@@ -89,8 +100,6 @@ func LocalFull(g config.Global) (full bool, reason string) {
 		return true, fmt.Sprintf("disk %.0f%% ≥ %.0f%%", m.DiskPct, g.Full.Disk)
 	case m.CPUPct >= g.Full.CPU:
 		return true, fmt.Sprintf("cpu %.0f%% ≥ %.0f%%", m.CPUPct, g.Full.CPU)
-	case m.MemAvailGB < g.Headroom.MemoryGB:
-		return true, fmt.Sprintf("free memory %.1f GB < %.0f GB headroom", m.MemAvailGB, g.Headroom.MemoryGB)
 	}
 	return false, ""
 }
