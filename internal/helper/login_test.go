@@ -40,7 +40,9 @@ func TestRemoteLoginNeverOnDiskOrArgs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	os.WriteFile(claude, []byte("#!/bin/sh\necho \"len=$(printf %s \"$ANTHROPIC_API_KEY\" | wc -c | tr -d ' ')\"\nsleep 60\n"), 0o755)
+	if err := os.WriteFile(claude, []byte("#!/bin/sh\necho \"len=$(printf %s \"$ANTHROPIC_API_KEY\" | wc -c | tr -d ' ')\"\nsleep 60\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	login := map[string]string{"ANTHROPIC_API_KEY": secret}
 
 	var rec agent.Record
@@ -53,8 +55,9 @@ func TestRemoteLoginNeverOnDiskOrArgs(t *testing.T) {
 		t.Helper()
 		waitPane(t, h.Tmux, pane, "len=17")
 		for _, dir := range []string{tmp, rhome} {
-			if out, err := exec.Command("grep", "-rl", "SECRET123", dir).CombinedOutput(); err == nil {
-				t.Fatalf("secret on disk:\n%s", out)
+			out, err := exec.Command("grep", "-rl", "SECRET123", dir).CombinedOutput()
+			if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 { // 1: no match
+				t.Fatalf("grep %s: %v\n%s", dir, err, out)
 			}
 		}
 		envs := []string{"-g"}
@@ -68,9 +71,14 @@ func TestRemoteLoginNeverOnDiskOrArgs(t *testing.T) {
 				t.Fatalf("tmux show-environment %s: %v\n%s", e, err, got)
 			}
 		}
-		ps, err := exec.Command("ps", "-A", "-o", "args").Output()
-		if err != nil || strings.Contains(string(ps), "SECRET123") {
-			t.Fatalf("ps: %v\n%s", err, ps)
+		ps, err := exec.Command("ps", "-A", "-ww", "-o", "args").Output()
+		if err != nil {
+			t.Fatalf("ps: %v", err)
+		}
+		for _, l := range strings.Split(string(ps), "\n") {
+			if strings.Contains(l, "SECRET123") {
+				t.Fatalf("secret in a process's args: %s", l)
+			}
 		}
 	}
 	noLeak(rec.PaneID)

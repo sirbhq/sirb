@@ -109,12 +109,14 @@ func (h *Helper) Start(req StartReq) (agent.Record, error) {
 	if req.Resume {
 		env["SIRB_RESUME"] = "1"
 	}
-	wait, err := serveLogin(req.Login, env)
-	if err != nil {
+	if err := gitx.AddWorktree(root, rec.Worktree, rec.Branch, rec.Base); err != nil {
 		return agent.Record{}, err
 	}
-	if err := gitx.AddWorktree(root, rec.Worktree, rec.Branch, rec.Base); err != nil {
-		return agent.Record{}, errors.Join(err, wait(false))
+	// After the checkout, so a big one can't use up loginTimeout.
+	wait, err := serveLogin(req.Login, env)
+	if err != nil {
+		return agent.Record{}, errors.Join(err, gitx.RemoveWorktree(root, rec.Worktree),
+			exec.Command("git", "-C", root, "branch", "-D", rec.Branch).Run())
 	}
 	if rec, err = agent.Launch(h.Tmux, rec, h.Sirb, env); err != nil {
 		return rec, errors.Join(err, wait(false))
@@ -144,6 +146,9 @@ func serveLogin(login, env map[string]string) (wait func(launched bool) error, e
 		if !launched {
 			handoff.Receive(sock) // nobody will: close it now
 		}
+		// A same-uid racer that takes the login first makes this succeed
+		// while the Agent's exec-agent fails and exits without it: that
+		// fails closed, and a same-uid process can read the env anyway.
 		if err := <-done; err != nil && launched {
 			return fmt.Errorf("the Agent never took its Provider Login: %w", err)
 		}
