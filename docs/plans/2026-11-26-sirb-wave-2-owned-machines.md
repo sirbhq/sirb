@@ -57,7 +57,7 @@ Out of scope (wave 3 or later): Cloud Machines and spend; the launchd/systemd ba
   - `type Machine struct { Name string \`toml:"name"\`; SSH string \`toml:"ssh"\`; MaxAgents int \`toml:"max_agents"\` }`
   - `Global.Machines []Machine \`toml:"machines"\``
   - `Global.Sync struct{ MCP []string \`toml:"mcp"\` } \`toml:"sync"\``
-  - `config.Machine(g Global, name string) (Machine, bool)`
+  - `config.FindMachine(g Global, name string) (Machine, bool)`
   - `config.AddMachine(m Machine) error`
   - `config.RemoveMachine(name string) error`
   - CLI: `sirb machine add <name> --ssh <target> [--max-agents N]`, `sirb machine ls`, `sirb machine rm <name>`. Task 3 adds checks and install to `add`.
@@ -88,7 +88,7 @@ Out of scope (wave 3 or later): Cloud Machines and spend; the launchd/systemd ba
   - `(c Conn) Rsync(args ...string) error`: `rsync -e <GitSSH()> args...`.
   - `remote.SSHBinary()`: `$SIRB_SSH`, else `ssh`.
   - `testenv.FakeSSH(t) (remoteHome string)` writes an executable `ssh` into a temp dir and sets `SIRB_SSH` to it. The fake skips `-o X`/`-t`/`-tt` options and the target, then runs the remaining words with `sh -c`. It runs them in `remoteHome` with `HOME=remoteHome`, `SIRB_HOME` unset, `TMUX` unset, and `SIRB_TMUX_SOCKET=sirb-remote-<base(remoteHome)>`. It ends with a `t.Cleanup` that kills that tmux server.
-- Consumes: `config.Machine` (Task 1).
+- Consumes: `config.FindMachine` (Task 1).
 
 - [ ] **Step 1: Write the failing tests.**
   - `TestRunKeepsArgsIntact`: with `FakeSSH`, `Run(nil, "printf", "%s\n", "it's", "a \"b\" $HOME; rm -rf /", "é✳")` returns exactly those three words, one per line.
