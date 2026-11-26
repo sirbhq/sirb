@@ -42,9 +42,12 @@ func transition(r *Record, to State) func() error {
 		return nil
 	}
 	id, name, ws, worktree, branch := r.ID(), r.Name, r.Workspace, r.Worktree, r.Branch
+	if r.Remote() {
+		worktree = "" // the Machine Helper commits there
+	}
 	return func() error {
 		var err error
-		if worktree != "" { // a plain tab: nothing to commit
+		if worktree != "" { // a plain tab or remote Agent: nothing to commit here
 			if _, cerr := gitx.CommitAll(worktree, branch, fmt.Sprintf("sirb: %s %s", name, to)); cerr != nil {
 				err = fmt.Errorf("commit %s: %w", id, cerr)
 			}

@@ -40,7 +40,10 @@ type StartOpts struct {
 	Task  string
 	Name  string // optional; defaults to a slug of Task
 	Force bool   // skip the Full check (no warning)
-	Tmux  *tmux.Client
+	// On is the Owned Machine to run on; "" or "laptop" is the laptop.
+	// ponytail: "" means Placement once Task 10 lands.
+	On   string
+	Tmux *tmux.Client
 	// SirbPath is the sirb binary exec-agent and hooks run. Defaults to the
 	// running executable.
 	SirbPath string
@@ -181,6 +184,9 @@ func placeOf(dir string) string {
 // workDir is where r's window opens: its Worktree, or a plain tab's Dir
 // ($HOME when that is gone).
 func (r Record) workDir() string {
+	if r.Remote() {
+		return r.Root // its Worktree is on the Machine
+	}
 	if !r.Plain() {
 		return r.Worktree
 	}
@@ -209,19 +215,26 @@ func start(o StartOpts) (rec Record, err error) {
 		return Record{}, err
 	}
 	shell := o.CLI == Shell
+	var m config.Machine
+	onMachine := o.On != "" && o.On != config.Laptop
+	if onMachine {
+		if m, err = machineFor(o.On); err != nil {
+			return Record{}, err
+		}
+	}
 	var ad adapter.Adapter
 	if !shell {
 		if ad, err = adapter.Get(o.CLI); err != nil {
 			return Record{}, err
 		}
-		if _, err := exec.LookPath(ad.Binary()); err != nil {
+		if _, err := exec.LookPath(ad.Binary()); err != nil && !onMachine {
 			return Record{}, fmt.Errorf("%s is not installed or not on PATH", ad.Binary())
 		}
 	}
 	// While the laptop is the only Machine there is nowhere else to go, so a
 	// Full laptop only warns. ponytail: refuse or place elsewhere once
 	// Owned Machines exist (wave 2).
-	if !o.Force {
+	if !o.Force && !onMachine {
 		full, why, err := localFull()
 		if err != nil {
 			return Record{}, err
@@ -275,6 +288,10 @@ func start(o StartOpts) (rec Record, err error) {
 	if shell {
 		rec.State = Idle
 	}
+	if onMachine {
+		o.SirbPath = sirb
+		return startRemote(o, m, ws, rec)
+	}
 	if err := gitx.AddWorktree(ws.Root, rec.Worktree, rec.Branch, base); err != nil {
 		return Record{}, err
 	}
@@ -317,7 +334,7 @@ func Launch(c *tmux.Client, r Record, sirb string, extraEnv map[string]string) (
 // record. A failure after the window exists closes it again.
 func openWindow(c *tmux.Client, rec Record, sirb string, extraEnv map[string]string, apply func(*Record)) (string, error) {
 	tenv := map[string]string{"SIRB_AGENT": rec.ID(), "SIRB_BIN": sirb}
-	for _, k := range []string{"SIRB_HOME", "SIRB_KEYCHAIN_SERVICE", "SIRB_TMUX_SOCKET", "SIRB_HELPER", "PATH"} {
+	for _, k := range []string{"SIRB_HOME", "SIRB_KEYCHAIN_SERVICE", "SIRB_TMUX_SOCKET", "SIRB_HELPER", "SIRB_SSH", "XDG_CONFIG_HOME", "PATH"} {
 		if v := os.Getenv(k); v != "" {
 			tenv[k] = v
 		}
@@ -328,6 +345,8 @@ func openWindow(c *tmux.Client, rec Record, sirb string, extraEnv map[string]str
 	verb := "exec-agent"
 	if rec.CLI == Shell {
 		verb = "exec-shell"
+	} else if rec.Remote() {
+		verb = "exec-remote"
 	}
 	cmd := []string{sirb, verb, rec.ID()}
 	var pane string
@@ -383,6 +402,9 @@ func rollback(rec Record) error {
 	}
 	if err := os.RemoveAll(config.AgentDir(rec.Workspace, rec.Name)); err != nil {
 		errs = append(errs, err)
+	}
+	if rec.Remote() { // its Worktree and branch are on the Machine
+		return errors.Join(errs...)
 	}
 	if err := gitx.RemoveWorktree(rec.Root, rec.Worktree); err != nil {
 		errs = append(errs, err)

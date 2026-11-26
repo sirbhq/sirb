@@ -65,3 +65,11 @@ func TestNewPromptStartsWhenFull(t *testing.T) {
 		t.Fatalf("agent not started: %v\n%s", err, out)
 	}
 }
+
+func TestShellOnMachineRefused(t *testing.T) {
+	isolate(t)
+	_, err := runErr(t, "shell", "--on", "homebox")
+	if err == nil || !strings.Contains(err.Error(), "shell tabs run on the laptop; use: sirb machine ssh homebox") {
+		t.Fatalf("err = %v", err)
+	}
+}

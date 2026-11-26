@@ -1,0 +1,84 @@
+package agent
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/sirbhq/sirb/internal/config"
+	"github.com/sirbhq/sirb/internal/remote"
+	"github.com/sirbhq/sirb/internal/workspace"
+)
+
+// machineFor returns the Owned Machine named on, or an error naming
+// `sirb machine ls`.
+func machineFor(on string) (config.Machine, error) {
+	g, err := config.LoadGlobal()
+	if err != nil {
+		return config.Machine{}, err
+	}
+	m, ok := config.FindMachine(g, on)
+	if !ok {
+		return config.Machine{}, fmt.Errorf("no machine named %q; see: sirb machine ls", on)
+	}
+	return m, nil
+}
+
+// startReq is helper.StartReq (helper imports agent, so it can't be used here).
+type startReq struct {
+	Workspace, Name, CLI, Task, Branch, Base string
+	Login                                    map[string]string
+	Resume                                   bool
+}
+
+// startRemote starts rec on Machine m: the base goes over git, the Helper
+// starts the Agent with the Provider Login on its ssh stdin, and a local
+// window attaches to it (`sirb exec-remote`). The laptop gets a record but
+// no Worktree. A failure after `helper start` runs `helper rm`.
+func startRemote(o StartOpts, m config.Machine, ws workspace.Workspace, rec Record) (Record, error) {
+	c := remote.Dial(m)
+	id := rec.ID()
+	rec.Machine = m.Name
+	if err := remote.PushBase(c, ws.Root, ws.Name, rec.Name, rec.Base); err != nil {
+		return Record{}, err
+	}
+	if err := syncExtra(c, ws.Root, rec); err != nil {
+		return Record{}, err
+	}
+	if err := syncProfile(c, rec.CLI); err != nil {
+		return Record{}, err
+	}
+	login, err := loginEnv(rec.CLI, os.Stderr)
+	if err != nil {
+		return Record{}, err
+	}
+	in, err := json.Marshal(startReq{Workspace: ws.Name, Name: rec.Name, CLI: rec.CLI, Task: rec.Task,
+		Branch: rec.Branch, Base: rec.Base, Login: login})
+	if err != nil {
+		return Record{}, err
+	}
+	out, err := c.Run(bytes.NewReader(in), remote.HelperPath, "helper", "start")
+	if err != nil {
+		return Record{}, err
+	}
+	var r Record
+	if err = json.Unmarshal([]byte(out), &r); err != nil {
+		err = fmt.Errorf("machine %s: helper start: %w", m.Name, err)
+	} else {
+		rec.Worktree = r.Worktree
+		rec, err = Launch(o.Tmux, rec, o.SirbPath, nil)
+	}
+	if err != nil {
+		_, rmErr := c.Run(nil, remote.HelperPath, "helper", "rm", id)
+		return Record{}, errors.Join(err, rmErr)
+	}
+	return rec, nil
+}
+
+// syncExtra copies the Workspace's extra_files to the remote Worktree.
+func syncExtra(c remote.Conn, root string, rec Record) error { return nil } // Task 12
+
+// syncProfile syncs the CLI's Agent Profile to the Machine.
+func syncProfile(c remote.Conn, cli string) error { return nil } // Task 13

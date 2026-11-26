@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -37,12 +38,12 @@ func TestVersionHumanAfterJSON(t *testing.T) {
 	}
 }
 
-func TestNewRejectsRemote(t *testing.T) {
+func TestNewOnUnknownMachine(t *testing.T) {
 	cmd := Root()
 	cmd.SetArgs([]string{"new", "claude", "task", "--on", "hetzner"})
 	cmd.SetErr(io.Discard)
 	err := cmd.Execute()
-	if err == nil || err.Error() != "only the laptop is available in this version" {
+	if err == nil || !strings.Contains(err.Error(), "sirb machine ls") {
 		t.Fatalf("err = %v", err)
 	}
 }

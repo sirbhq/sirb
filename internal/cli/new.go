@@ -24,16 +24,13 @@ func init() {
 		RunE: runNew,
 	}
 	c.Flags().String("name", "", "Agent name (default: from the task)")
-	c.Flags().String("on", "laptop", "where to run the Agent (only laptop in this version)")
+	c.Flags().String("on", "", "the Machine to run the Agent on (default: the laptop)")
 	c.Flags().Bool("force", false, "skip the busy-laptop check")
 	c.Flags().Bool("prompt", false, "ask for the CLI and the task, then show the Agent in the dashboard")
 	root.AddCommand(c)
 }
 
 func runNew(cmd *cobra.Command, args []string) error {
-	if on, _ := cmd.Flags().GetString("on"); on != "laptop" {
-		return errors.New("only the laptop is available in this version")
-	}
 	if p, _ := cmd.Flags().GetBool("prompt"); p {
 		return holdOpen(cmd, false, func() error { return newPrompted(cmd) })
 	}
@@ -53,6 +50,7 @@ func startAgent(cmd *cobra.Command, dir, cli, task string) (agent.Record, error)
 	name, _ := cmd.Flags().GetString("name")
 	force, _ := cmd.Flags().GetBool("force")
 	asJSON, _ := cmd.Flags().GetBool("json")
+	on, _ := cmd.Flags().GetString("on")
 	sirb, err := sirbBinary()
 	if err != nil {
 		return agent.Record{}, err
@@ -63,7 +61,7 @@ func startAgent(cmd *cobra.Command, dir, cli, task string) (agent.Record, error)
 	}
 	notes := []string{}
 	rec, err := agent.Start(agent.StartOpts{
-		Dir: dir, CLI: cli, Task: task, Name: name, Force: force, Tmux: tm, SirbPath: sirb,
+		Dir: dir, CLI: cli, Task: task, Name: name, Force: force, On: on, Tmux: tm, SirbPath: sirb,
 		Note: func(s string) {
 			notes = append(notes, s)
 			if !asJSON {
@@ -74,7 +72,7 @@ func startAgent(cmd *cobra.Command, dir, cli, task string) (agent.Record, error)
 	if err != nil {
 		return rec, err
 	}
-	human := fmt.Sprintf("%s started on laptop · branch %s · attach: sirb attach %s", rec.Name, rec.Branch, rec.Name)
+	human := fmt.Sprintf("%s started on %s · branch %s · attach: sirb attach %s", rec.Name, rec.Machine, rec.Branch, rec.Name)
 	return rec, Print(cmd, human, map[string]any{"agent": rec, "notes": notes})
 }
 

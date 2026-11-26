@@ -1,0 +1,145 @@
+package agent
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sirbhq/sirb/internal/config"
+	"github.com/sirbhq/sirb/internal/remote"
+	"github.com/sirbhq/sirb/internal/testenv"
+)
+
+// onMachine adds Owned Machine homebox behind the fake ssh, with helper (a
+// sirb binary or script) installed, and a fake claude for both sides. It
+// returns the remote home.
+func onMachine(t *testing.T, helper string) string {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	home := testenv.FakeSSH(t)
+	m := config.Machine{Name: "homebox", SSH: "me@homebox"}
+	if err := config.AddMachine(m); err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.InstallHelper(remote.Dial(m), remote.Info{}, "test", helper); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, mustLook(t, "claude"), "#!/bin/sh\necho \"fake claude working TOKENLEN=${#CLAUDE_CODE_OAUTH_TOKEN}\"\nsleep 60\n", 0o755)
+	for k, v := range map[string]string{"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"} {
+		t.Setenv(k, v)
+	}
+	return home
+}
+
+// remoteSessions lists the remote helper's tmux sessions.
+func remoteSessions(home string) string {
+	out, _ := exec.Command("tmux", "-L", "sirb-remote-"+filepath.Base(home), "list-sessions", "-F", "#{session_name}").Output()
+	return string(out)
+}
+
+func TestNewOnMachine(t *testing.T) {
+	e := newEnv(t)
+	onMachine(t, sirbBin)
+	t.Setenv("SIRB_TMUX_SOCKET", e.tm.Socket)
+
+	c := exec.Command(sirbBin, "new", "claude", "fix it", "--on", "homebox", "--json")
+	c.Dir = e.root
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("sirb new: %v\n%s", err, out)
+	}
+	recs, err := List()
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("records %+v, %v", recs, err)
+	}
+	r := recs[0]
+	if r.Machine != "homebox" || r.Root != e.root || r.Branch != "sirb/fix-it" || r.Base == "" || r.PaneID == "" {
+		t.Fatalf("record = %+v", r)
+	}
+	if _, err := os.Stat(config.WorktreeDir(r.Workspace, r.Name)); !os.IsNotExist(err) {
+		t.Fatalf("a local Worktree was made: %v", err)
+	}
+	e.waitCapture(t, r, "fake claude working")
+
+	ls := exec.Command(sirbBin, "ls", "--json")
+	out, err := ls.Output()
+	if err != nil {
+		t.Fatalf("sirb ls: %v\n%s", err, out)
+	}
+	var rows []Row
+	if err := json.Unmarshal(out, &rows); err != nil || len(rows) != 1 || rows[0].Machine != "homebox" {
+		t.Fatalf("ls --json = %s (%v)", out, err)
+	}
+}
+
+// The Provider Login reaches the remote CLI over ssh stdin, never the local
+// window's env.
+func TestRemoteStartCarriesLogin(t *testing.T) {
+	e := newEnv(t)
+	onMachine(t, sirbBin)
+	old := getLogin
+	t.Cleanup(func() { getLogin = old })
+	getLogin = func(string) (string, string, bool, error) {
+		return "CLAUDE_CODE_OAUTH_TOKEN", "s3cr3t-token", true, nil
+	}
+
+	r, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "fix it", On: "homebox", Tmux: e.tm, SirbPath: sirbBin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.waitCapture(t, r, "TOKENLEN=12")
+	env, _ := e.tm.Run("show-environment", "-t", "agents")
+	glob, _ := e.tm.Run("show-environment", "-g")
+	ps, _ := exec.Command("ps", "-A", "-ww", "-o", "args").Output()
+	for _, s := range []string{env, glob, string(ps)} {
+		if strings.Contains(s, "s3cr3t-token") {
+			t.Fatalf("login leaked locally:\n%s", s)
+		}
+	}
+}
+
+func TestNewOnUnknownMachine(t *testing.T) {
+	e := newEnv(t)
+	_, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "fix it", On: "nope", Tmux: e.tm, SirbPath: sirbBin})
+	if err == nil || !strings.Contains(err.Error(), "sirb machine ls") {
+		t.Fatalf("err = %v", err)
+	}
+	if recs, _ := List(); len(recs) != 0 {
+		t.Fatalf("records %+v", recs)
+	}
+}
+
+func TestNewOnMachineRollsBack(t *testing.T) {
+	check := func(t *testing.T, e *env, home string, err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("start succeeded")
+		}
+		if recs, _ := List(); len(recs) != 0 {
+			t.Fatalf("local record survived (%v): %+v", err, recs)
+		}
+		if s := remoteSessions(home); strings.Contains(s, "a_") {
+			t.Fatalf("remote session survived (%v):\n%s", err, s)
+		}
+		if out := sh(t, e.root, "git", "branch", "--list", "sirb/*"); out != "" {
+			t.Fatalf("local branch made: %s", out)
+		}
+	}
+	t.Run("helper start fails", func(t *testing.T) {
+		e := newEnv(t)
+		fake := filepath.Join(t.TempDir(), "sirb")
+		writeFile(t, fake, "#!/bin/sh\necho start failed >&2\nexit 1\n", 0o755)
+		home := onMachine(t, fake)
+		_, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "fix it", On: "homebox", Tmux: e.tm, SirbPath: sirbBin})
+		check(t, e, home, err)
+	})
+	t.Run("local window fails", func(t *testing.T) {
+		e := newEnv(t)
+		home := onMachine(t, sirbBin)
+		e.tm.Run("kill-server")
+		_, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "fix it", On: "homebox", Tmux: e.tm, SirbPath: sirbBin})
+		check(t, e, home, err)
+	})
+}
