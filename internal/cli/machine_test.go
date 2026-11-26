@@ -117,3 +117,24 @@ func TestAddInstallsHelper(t *testing.T) {
 		t.Fatal("not in config")
 	}
 }
+
+func TestAddDuplicateRunsNothing(t *testing.T) {
+	isolate(t)
+	testenv.FakeSSH(t)
+	helper := filepath.Join(t.TempDir(), "sirb")
+	os.WriteFile(helper, []byte("#!/bin/sh\necho sirb dev\n"), 0o755)
+	if _, err := runErr(t, "machine", "add", "box", "--ssh", "me@h", "--helper", helper); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "ran")
+	s := filepath.Join(t.TempDir(), "ssh")
+	os.WriteFile(s, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755)
+	t.Setenv("SIRB_SSH", s)
+	_, err := runErr(t, "machine", "add", "box", "--ssh", "me@other", "--helper", helper)
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("ssh ran")
+	}
+}

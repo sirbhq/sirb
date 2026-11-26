@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sirbhq/sirb/internal/config"
 )
@@ -122,7 +123,7 @@ func helperBinary(i Info, version, helper string) ([]byte, error) {
 }
 
 func download(url string) ([]byte, error) {
-	resp, err := http.Get(url)
+	resp, err := (&http.Client{Timeout: 60 * time.Second}).Get(url)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +131,7 @@ func download(url string) ([]byte, error) {
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("%s: %s", url, resp.Status)
 	}
-	gz, err := gzip.NewReader(resp.Body)
+	gz, err := gzip.NewReader(io.LimitReader(resp.Body, 200<<20))
 	if err != nil {
 		return nil, err
 	}

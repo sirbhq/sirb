@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -106,10 +107,15 @@ func init() {
 // checkMachine probes m, offers to install git and tmux, and installs the
 // Machine Helper. Nothing is changed in config.
 func checkMachine(cmd *cobra.Command, m config.Machine, helper string) (remote.Info, error) {
+	if g, err := config.LoadGlobal(); err != nil {
+		return remote.Info{}, err
+	} else if _, ok := config.FindMachine(g, m.Name); ok {
+		return remote.Info{}, fmt.Errorf("machine %q already exists", m.Name)
+	}
 	c := remote.Dial(m)
 	info, err := remote.Probe(c)
 	if err != nil {
-		return info, fmt.Errorf("cannot reach %s: check that `ssh %s` logs in without a password prompt (and trusts the host key): %w", m.Name, m.SSH, err)
+		return info, fmt.Errorf("cannot reach %s: check that `ssh %s` logs in without a password prompt (and trusts the host key): %s", m.Name, m.SSH, firstLine(err))
 	}
 	if miss := remote.Missing(info); len(miss) > 0 {
 		if info, err = offerInstall(cmd, c, info, miss); err != nil {
@@ -119,7 +125,20 @@ func checkMachine(cmd *cobra.Command, m config.Machine, helper string) (remote.I
 			return info, fmt.Errorf("%s", strings.Join(miss, "; "))
 		}
 	}
-	return info, remote.InstallHelper(c, info, Version, helper)
+	if err := remote.InstallHelper(c, info, Version, helper); err != nil {
+		return info, errors.New(firstLine(err))
+	}
+	return info, nil
+}
+
+// firstLine is the first non-empty line of err's text.
+func firstLine(err error) string {
+	for _, l := range strings.Split(err.Error(), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			return l
+		}
+	}
+	return "unknown error"
 }
 
 // offerInstall asks before installing git and tmux system-wide.
@@ -145,14 +164,17 @@ func offerInstall(cmd *cobra.Command, c remote.Conn, info remote.Info, miss []st
 	default:
 		return info, nil
 	}
+	out := cmd.OutOrStdout()
+	cmd.SetOut(cmd.ErrOrStderr())
 	ans, err := readLine(cmd, bufio.NewReader(cmd.InOrStdin()), fmt.Sprintf("install %s with %q? [y/N] ", strings.Join(tools, " "), line))
+	cmd.SetOut(out)
 	if err != nil || (ans != "y" && ans != "Y" && ans != "yes") {
 		return info, nil
 	}
 	x := exec.Command(remote.SSHBinary(), c.Args(true, "sh", "-c", line)...)
-	x.Stdin, x.Stdout, x.Stderr = cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()
+	x.Stdin, x.Stdout, x.Stderr = cmd.InOrStdin(), cmd.ErrOrStderr(), cmd.ErrOrStderr()
 	if err := x.Run(); err != nil {
-		return info, fmt.Errorf("install on %s failed: %w", c.Name, err)
+		return info, fmt.Errorf("install on %s failed: %s", c.Name, firstLine(err))
 	}
 	return remote.Probe(c)
 }
