@@ -42,6 +42,11 @@
 //     ToolConfirmationMessage.test.tsx.snap): "Allow execution of [Shell]?",
 //     "Do you want to proceed?", "1. Allow once", "3. No, suggest changes
 //     (esc)". Working shows "(esc to cancel, 5s)" (LoadingIndicator).
+//   - Conversation (checked 2026-11-26 on gemini 0.71.0, names only):
+//     ~/.gemini/tmp/<project>/chats/, where <project> is a short name from
+//     ~/.gemini/projects.json (not a hash) and <project>/.project_root holds
+//     the cwd. No chat file existed to see its name; SaveSession takes all of
+//     chats/ plus .project_root.
 package adapter
 
 import (

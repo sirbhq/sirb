@@ -2,7 +2,10 @@ package agent
 
 import (
 	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -443,5 +446,111 @@ func waitDone(t *testing.T, r Record) {
 			t.Fatal("the fake claude's done hook never arrived")
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// refSHA is the commit ref points at in dir, "" when there is none.
+func refSHA(t *testing.T, dir, ref string) string {
+	t.Helper()
+	out, err := exec.Command("git", "-C", dir, "rev-parse", "--verify", "-q", ref).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// waitRef waits for the done hook's Checkpoint, written after its State.
+func waitRef(t *testing.T, dir, ref string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for refSHA(t, dir, ref) == "" {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never appeared", ref)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// fakeSessionHome points SaveSession at a temp home and returns it.
+func fakeSessionHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	old := sessionHome
+	sessionHome = func() (string, error) { return home, nil }
+	t.Cleanup(func() { sessionHome = old })
+	return home
+}
+
+func TestWatcherCheckpointsEveryFiveMinutes(t *testing.T) {
+	gitIdentity(t)
+	home := fakeSessionHome(t)
+	e := newEnv(t)
+	r := e.start(t, "x")
+	waitDone(t, r) // its done hook checkpoints: start from no refs
+	cp, ss := "refs/sirb/checkpoints/x", "refs/sirb/sessions/x"
+	waitRef(t, e.root, cp)
+	sh(t, e.root, "git", "update-ref", "-d", cp)
+	sh(t, e.root, "git", "update-ref", "-d", ss)
+	writeFile(t, filepath.Join(r.Worktree, "wip.txt"), "wip\n", 0o644)
+	conv := filepath.Join(".claude", "projects", regexp.MustCompile(`[^A-Za-z0-9]`).ReplaceAllString(r.Worktree, "-"), "s.jsonl")
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(home, conv)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(home, conv), "{}\n", 0o644)
+
+	var w Watcher
+	t0 := time.Now()
+	if err := w.Observe(e.tm, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Observe(e.tm, t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if refSHA(t, e.root, cp) != "" {
+		t.Fatal("checkpointed before 5 minutes")
+	}
+	if err := w.Observe(e.tm, t0.Add(5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	first := refSHA(t, e.root, cp)
+	if first == "" {
+		t.Fatal("no checkpoint at 5 minutes")
+	}
+	if got := sh(t, e.root, "git", "show", cp+":wip.txt"); got != "wip" {
+		t.Fatalf("wip.txt = %q", got)
+	}
+	if got := sh(t, e.root, "git", "show", ss+":"+filepath.ToSlash(conv)); got != "{}" {
+		t.Fatalf("session = %q", got)
+	}
+	session := refSHA(t, e.root, ss)
+	if err := w.Observe(e.tm, t0.Add(10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if refSHA(t, e.root, cp) != first || refSHA(t, e.root, ss) != session {
+		t.Fatal("a new commit when nothing changed")
+	}
+	if dirty := sh(t, r.Worktree, "git", "status", "--porcelain"); dirty != "?? wip.txt" {
+		t.Fatalf("status = %q", dirty)
+	}
+}
+
+func TestDoneCheckpointsAndRmDeletesRefs(t *testing.T) {
+	gitIdentity(t)
+	e := newEnv(t)
+	r := e.start(t, "x")
+	waitDone(t, r)
+	cp := "refs/sirb/checkpoints/x"
+	waitRef(t, e.root, cp)
+	if refSHA(t, e.root, cp+"^{tree}") != refSHA(t, e.root, "sirb/x^{tree}") {
+		t.Fatal("done did not checkpoint the Worktree")
+	}
+	sh(t, e.root, "git", "update-ref", "refs/sirb/sessions/x", "HEAD")
+	if err := Remove(e.tm, r.ID(), false, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{cp, "refs/sirb/sessions/x"} {
+		if refSHA(t, e.root, ref) != "" {
+			t.Fatalf("%s still there", ref)
+		}
 	}
 }

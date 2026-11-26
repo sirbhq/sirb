@@ -29,6 +29,12 @@
 //     "Do you want to make this edit to", "Do you want to create",
 //     "No, and tell Claude what to do differently (esc)", and the folder trust
 //     dialog's "Yes, I trust this folder". Working shows "esc to interrupt".
+//   - Conversation (checked 2026-11-26 on claude 2.1.318, names only):
+//     ~/.claude/projects/<cwd>/<session uuid>.jsonl, <cwd> with every
+//     non-alphanumeric character as "-" (`replace(/[^a-zA-Z0-9]/g,"-")` in
+//     the binary; /Users/a/.sirb/w → -Users-a--sirb-w). Beside each .jsonl
+//     a <uuid>/ dir holds subagents/ and tool-results/; SaveSession takes
+//     the .jsonl files only. CLAUDE_CONFIG_DIR moves it; not followed.
 package adapter
 
 import (

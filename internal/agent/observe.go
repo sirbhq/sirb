@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -26,8 +27,10 @@ const captureLines = 60
 
 // transition moves r to state to and returns what to do once the record is
 // saved and the lock released: entering done, blocked or stopped commits the
-// Worktree (a plain tab has none: nothing is committed), entering blocked notifies. Entering done marks it unseen. A same-state
-// transition does nothing and returns nil. A failed commit is reported by
+// Worktree (a plain tab has none: nothing is committed), entering done or
+// blocked also writes its Checkpoint refs, entering blocked notifies.
+// Entering done marks it unseen. A same-state transition does nothing and
+// returns nil. A failed commit is reported by
 // the returned func; the state change stands.
 func transition(r *Record, to State) func() error {
 	if r.State == to {
@@ -46,11 +49,15 @@ func transition(r *Record, to State) func() error {
 	if r.Remote() {
 		worktree = "" // the Machine Helper commits there
 	}
+	rec := *r
 	return func() error {
 		var err error
 		if worktree != "" { // a plain tab or remote Agent: nothing to commit here
 			if _, cerr := gitx.CommitAll(worktree, branch, fmt.Sprintf("sirb: %s %s", name, to)); cerr != nil {
 				err = fmt.Errorf("commit %s: %w", id, cerr)
+			}
+			if to != Stopped {
+				err = errors.Join(err, saveCheckpoint(rec))
 			}
 		}
 		if to == Blocked && from != Lost { // back from lost: it already notified
@@ -127,6 +134,9 @@ type Watcher struct {
 	// stale is, per shell tab, the pane title its Agent CLI left behind on
 	// exit: not taken as a Title again until it changes.
 	stale map[string]string
+	// checkpointed is, per Agent, when its last Checkpoint was written (or
+	// when this Watcher first saw it).
+	checkpointed map[string]time.Time
 	// beforeUpdate, when set, runs between reading the records and writing a
 	// State change. Tests use it to race the watcher.
 	beforeUpdate func(id string)
@@ -159,6 +169,14 @@ func (w *Watcher) Observe(c *tmux.Client, now time.Time) error {
 		live[r.ID()] = true
 		if err := w.observeOne(c, panes, r, now); err != nil {
 			errs = append(errs, err)
+		}
+		if err := w.checkpointEvery(r, now); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for id := range w.checkpointed {
+		if !live[id] {
+			delete(w.checkpointed, id)
 		}
 	}
 	for id := range w.seen {
@@ -368,4 +386,77 @@ func (w *Watcher) redetect(r Record, found, paneTitle string, change func(func(*
 		done := *cur
 		return func() error { return Checkpoint(done) }
 	})
+}
+
+// checkpointInterval is how often the Watcher writes each Agent's Checkpoint.
+const checkpointInterval = 5 * time.Minute
+
+// checkpointEvery writes r's Checkpoint when checkpointInterval has passed
+// since the last one; the clock starts when this Watcher first sees r. A
+// plain tab has no Worktree: nothing to do.
+func (w *Watcher) checkpointEvery(r Record, now time.Time) error {
+	if r.Plain() {
+		return nil
+	}
+	if w.checkpointed == nil {
+		w.checkpointed = map[string]time.Time{}
+	}
+	last, ok := w.checkpointed[r.ID()]
+	if !ok {
+		w.checkpointed[r.ID()] = now
+		return nil
+	}
+	if now.Sub(last) < checkpointInterval {
+		return nil
+	}
+	w.checkpointed[r.ID()] = now
+	if cur, err := Load(r.ID()); err == nil {
+		r = cur // a shell tab's Detected may have just changed
+	}
+	return saveCheckpoint(r)
+}
+
+// sessionHome is where Agent CLIs keep their conversations. Tests replace it.
+var sessionHome = os.UserHomeDir
+
+// saveCheckpoint writes rec's Worktree to refs/sirb/checkpoints/<name> and its
+// Agent CLI's conversation, if it keeps one sirb can move, to
+// refs/sirb/sessions/<name>. A remote Agent is the Machine Helper's to
+// checkpoint; a missing Worktree has nothing left to save.
+func saveCheckpoint(rec Record) error {
+	if rec.Worktree == "" || rec.Remote() || rec.State == Stopped {
+		return nil
+	}
+	if _, err := os.Stat(rec.Worktree); err != nil {
+		return nil
+	}
+	if _, _, err := gitx.CheckpointRef(rec.Worktree, rec.Name); err != nil {
+		return fmt.Errorf("checkpoint %s: %w", rec.ID(), err)
+	}
+	cli := rec.CLI
+	if cli == Shell {
+		cli = rec.Detected
+	}
+	if cli == "" {
+		return nil // a shell tab with no Agent CLI running
+	}
+	ad, err := adapter.Get(cli)
+	if err != nil {
+		return err
+	}
+	home, err := sessionHome()
+	if err != nil {
+		return err
+	}
+	files, err := ad.SaveSession(home, rec.Worktree)
+	if errors.Is(err, adapter.ErrNoSession) {
+		return nil
+	}
+	if err == nil {
+		_, err = gitx.SessionRef(rec.Worktree, rec.Name, files)
+	}
+	if err != nil {
+		return fmt.Errorf("save %s's conversation: %w", rec.ID(), err)
+	}
+	return nil
 }

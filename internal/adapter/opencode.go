@@ -30,6 +30,10 @@
 //   - Blocked strings (strings of opencode 1.4.7): "△ Permission required",
 //     options "Allow once", "Allow always", "Reject". Working shows
 //     "esc interrupt".
+//   - Conversation (checked 2026-11-26 on opencode 1.4.7): sessions live
+//     in an SQLite database, ~/.local/share/opencode/opencode.db, moved only
+//     by `opencode export <id>` / `opencode import <file>`; no files keyed by
+//     path, so SaveSession returns ErrNoSession.
 package adapter
 
 import (

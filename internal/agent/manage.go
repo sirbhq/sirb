@@ -253,9 +253,9 @@ func unmergedErr(rec Record) error {
 	return fmt.Errorf("%s has unmerged work; merge it first or pass --force", rec.Branch)
 }
 
-// Remove stops the Agent, deletes its Worktree and record. The branch (the
-// Result Branch) is kept unless deleteBranch; deleting a branch whose work is
-// not merged yet needs force. A Worktree whose work could not be committed is
+// Remove stops the Agent, deletes its Worktree, record, Checkpoint and saved
+// conversation refs. The branch (the Result Branch) is kept unless
+// deleteBranch; deleting a branch whose work is not merged yet needs force. A Worktree whose work could not be committed is
 // never removed. A plain tab has neither: its record is all there is, and
 // deleteBranch is ignored.
 func Remove(c *tmux.Client, id string, deleteBranch, force bool) error {
@@ -293,6 +293,9 @@ func RemoveWarn(c *tmux.Client, id string, deleteBranch, force bool, warn io.Wri
 		if err := gitx.RemoveWorktree(rec.Root, rec.Worktree); err != nil {
 			return err
 		}
+	}
+	if !rec.Plain() {
+		gitx.DeleteRefs(rec.Root, rec.Name) // best effort: only Checkpoint refs
 	}
 	if deleteBranch && !rec.Plain() {
 		if out, err := exec.Command("git", "-C", rec.Root, "branch", "-D", rec.Branch).CombinedOutput(); err != nil {
@@ -337,11 +340,12 @@ func resumeRemote(rec Record) error {
 	return helperRun(rec, in, "resume")
 }
 
-// removeRemote fetches rec's results, has the Helper remove it and its base
-// ref, then drops the local window and record. The local Result Branch stays
-// unless deleteBranch. The remote Worktree path is never touched here: the
-// laptop may have its own file there. An unreachable Machine is refused
-// unless force: its Worktree can't be checked.
+// removeRemote fetches rec's results, has the Helper remove it and its base,
+// Checkpoint and session refs, then drops the local window, record and
+// fetched Checkpoint refs. The local Result Branch stays unless deleteBranch.
+// The remote Worktree path is never touched here: the laptop may have its own
+// file there. An unreachable Machine is refused unless force: its Worktree
+// can't be checked.
 func removeRemote(c *tmux.Client, rec Record, deleteBranch, force bool, warn io.Writer) error {
 	if err := FetchRemote(rec); err != nil {
 		if !force {
@@ -358,9 +362,11 @@ func removeRemote(c *tmux.Client, rec Record, deleteBranch, force bool, warn io.
 			return err
 		}
 		if rc, err := conn(rec); err == nil {
-			rc.Run(nil, "git", "--git-dir", remote.RepoPath(rec.Workspace), "update-ref", "-d", "refs/sirb/base/"+rec.Name)
+			refs := "delete refs/sirb/base/" + rec.Name + "\n" + gitx.DeleteRefsInput(rec.Name)
+			rc.Run(strings.NewReader(refs), "git", "--git-dir", remote.RepoPath(rec.Workspace), "update-ref", "--stdin")
 		}
 	}
+	gitx.DeleteRefs(rec.Root, rec.Name) // the fetched copies; best effort
 	if rec.PaneID != "" {
 		if panes, err := c.Panes(); err == nil {
 			if p, ok := panes[rec.PaneID]; ok && p.Agent == rec.ID() {

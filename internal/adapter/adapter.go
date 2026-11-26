@@ -33,6 +33,10 @@ type Adapter interface {
 	// CountsSubAgents is true if the CLI's hooks report sub-agent start/stop
 	// (subagent-start / subagent-stop), so Record.SubAgents means something.
 	CountsSubAgents() bool
+	// SaveSession returns the CLI's conversation files for worktree, keyed
+	// by path relative to home, so the Agent can continue elsewhere.
+	// ErrNoSession when the CLI keeps none sirb can move.
+	SaveSession(home, worktree string) (map[string][]byte, error)
 }
 
 var all = []Adapter{claude{}, codex{}, gemini{}, opencode{}}
