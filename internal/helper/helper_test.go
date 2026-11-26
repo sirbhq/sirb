@@ -115,8 +115,8 @@ func TestHelperStartRunsAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	tm := h.Tmux
-	if !hasSession(tm, "a-ws-a") {
-		t.Fatal("no session a-ws-a")
+	if !hasSession(tm, "a_ws_a") {
+		t.Fatal("no session a_ws_a")
 	}
 	waitPane(t, tm, rec.PaneID, "fake claude working")
 	if rec.Worktree != config.WorktreeDir("ws", "a") || rec.Machine != "" {
@@ -156,14 +156,14 @@ func TestHelperStopResumeRm(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, _ := agent.Load(rec.ID())
-	if r.State != agent.Working || r.Worktree != rec.Worktree || !hasSession(tm, "a-ws-a") {
+	if r.State != agent.Working || r.Worktree != rec.Worktree || !hasSession(tm, "a_ws_a") {
 		t.Fatalf("after resume: %+v", r)
 	}
 	waitPane(t, tm, r.PaneID, "fake claude working")
 	if err := h.Rm(rec.ID()); err != nil {
 		t.Fatal(err)
 	}
-	if hasSession(tm, "a-ws-a") {
+	if hasSession(tm, "a_ws_a") {
 		t.Fatal("session survived rm")
 	}
 	if _, err := os.Stat(rec.Worktree); !os.IsNotExist(err) {
@@ -177,6 +177,32 @@ func TestHelperStopResumeRm(t *testing.T) {
 	}
 }
 
+// Workspace my with Agent app-fix and Workspace my-app with Agent fix must
+// get different sessions, side by side.
+func TestHelperSessionsNeverCollide(t *testing.T) {
+	base := setup(t)
+	h := newHelper(t)
+	for _, ws := range []string{"my", "my-app"} {
+		sh(t, "/", "git", "clone", "-q", "--bare", Repo("ws"), Repo(ws))
+	}
+	recs := map[string]agent.Record{}
+	for ws, name := range map[string]string{"my": "app-fix", "my-app": "fix"} {
+		r, err := h.Start(StartReq{Workspace: ws, Name: name, CLI: "claude", Task: "t", Base: base})
+		if err != nil {
+			t.Fatal(err)
+		}
+		recs[ws] = r
+	}
+	for ws, r := range recs {
+		waitPane(t, h.Tmux, r.PaneID, "fake claude working")
+		s := agent.HelperSession(r)
+		out, err := h.Tmux.Run("list-panes", "-s", "-t", "="+s, "-F", "#{pane_id} #{@sirb_agent}")
+		if err != nil || strings.TrimSpace(out) != r.PaneID+" "+r.ID() {
+			t.Fatalf("%s: session %s holds %q (%v)", ws, s, out, err)
+		}
+	}
+}
+
 func TestHelperConfHasNoPrefix(t *testing.T) {
 	tmp := t.TempDir()
 	tm := &tmux.Client{Socket: fmt.Sprintf("sirb-conf-%d", rand.Int63()), ConfPath: filepath.Join(tmp, "tmux.conf"), ConfText: tmux.HelperConf(sirbBin)}
@@ -186,6 +212,12 @@ func TestHelperConfHasNoPrefix(t *testing.T) {
 	t.Cleanup(func() { tm.Run("kill-server") })
 	if out, err := tm.Run("list-keys", "-T", "prefix"); strings.TrimSpace(out) != "" || (err != nil && !strings.Contains(err.Error(), "doesn't exist")) {
 		t.Fatalf("prefix table: %q %v", out, err)
+	}
+	if out, err := tm.Run("list-keys", "-T", "root", "WheelUpPane"); err != nil || !strings.Contains(out, "copy-mode -e") {
+		t.Fatalf("WheelUpPane: %q %v", out, err)
+	}
+	if out, err := tm.Run("list-keys", "-T", "copy-mode", "q"); err != nil || strings.TrimSpace(out) == "" {
+		t.Fatalf("copy-mode q: %q %v", out, err)
 	}
 	for opt, want := range map[string]string{"status": "off", "prefix": "None"} {
 		if out, _ := tm.Run("show", "-gv", opt); strings.TrimSpace(out) != want {

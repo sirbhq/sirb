@@ -18,6 +18,11 @@ func init() {
 		Hidden: true,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			os.Setenv("SIRB_HELPER", "1") // before the tmux server starts: its windows inherit it
+			// Not laptop-mode sirb's socket: its Ensure would source the
+			// dashboard conf into the helper's server.
+			if os.Getenv("SIRB_TMUX_SOCKET") == "" {
+				os.Setenv("SIRB_TMUX_SOCKET", "sirb-helper")
+			}
 			return config.CheckHome()
 		},
 	}

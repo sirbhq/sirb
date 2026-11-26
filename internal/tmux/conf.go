@@ -57,7 +57,9 @@ bind q detach-client
 }
 
 // HelperConf is the Machine Helper's tmux config. Nested inside the
-// dashboard, the inner tmux is invisible: no prefix, no status bar, no keys.
+// dashboard, the inner tmux is invisible: no prefix, no status bar, no
+// keyboard bindings. The mouse works as in stock tmux (wheel scrolls in
+// copy-mode, drag selects), and the copy-mode tables are tmux's defaults.
 // sirb is unused for now; the helper binds nothing to it.
 func HelperConf(sirb string) string {
 	return `set -g remain-on-exit on
@@ -69,8 +71,10 @@ set -g prefix None
 set -g prefix2 None
 unbind -a -T prefix
 unbind -a -T root
-unbind -a -T copy-mode
-unbind -a -T copy-mode-vi
+bind -n MouseDown1Pane select-pane -t = \; send-keys -M
+bind -n MouseDrag1Pane if -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -M }
+bind -n WheelUpPane if -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -e }
+bind -n WheelDownPane if -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M }
 `
 }
 

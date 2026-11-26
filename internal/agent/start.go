@@ -289,7 +289,8 @@ func start(o StartOpts) (rec Record, err error) {
 }
 
 // Launch saves r, whose Worktree gitx.AddWorktree has just made, and opens
-// its tmux window with extraEnv added to its env. Any failure undoes the
+// its tmux window with extraEnv added to its env (non-secret only: these
+// become tmux -e args). Any failure undoes the
 // Worktree, its branch and the record.
 func Launch(c *tmux.Client, r Record, sirb string, extraEnv map[string]string) (rec Record, err error) {
 	rec = r
@@ -333,9 +334,11 @@ func openWindow(c *tmux.Client, rec Record, sirb string, extraEnv map[string]str
 	if OnHelper() {
 		// Its own session, so two attached laptops never switch each
 		// other's window. A stopped Agent's session may linger with a dead
-		// pane (remain-on-exit): replace it.
+		// pane (remain-on-exit): replace it, but only if it is this Agent's.
 		s := HelperSession(rec)
-		c.Run("kill-session", "-t", "="+s)
+		if out, err := c.Run("list-panes", "-s", "-t", "="+s, "-F", "#{@sirb_agent}"); err == nil && strings.TrimSpace(out) == rec.ID() {
+			c.Run("kill-session", "-t", "="+s)
+		}
 		pane, err = c.NewSession(s, rec.workDir(), cmd, tenv)
 	} else {
 		pane, err = c.NewWindow("agents", rec.ID(), rec.workDir(), cmd, tenv)
@@ -357,8 +360,9 @@ func openWindow(c *tmux.Client, rec Record, sirb string, extraEnv map[string]str
 	return pane, nil
 }
 
-// HelperSession is the tmux session of an Agent on a Machine Helper.
-func HelperSession(rec Record) string { return "a-" + rec.Workspace + "-" + rec.Name }
+// HelperSession is the tmux session of an Agent on a Machine Helper. "_"
+// never appears in a name, so no two Agents share one.
+func HelperSession(rec Record) string { return "a_" + rec.Workspace + "_" + rec.Name }
 
 // configDir is where rec's .sirb.toml is read: its Root, or on a Machine
 // Helper (whose Root is a bare repo) its Worktree.
