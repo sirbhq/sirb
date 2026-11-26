@@ -2,6 +2,20 @@
 
 All notable changes to sirb are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [v0.1.2] - 2026-11-26
+
+### Added
+
+- Double-click a link in a tab to open it in the browser.
+- A titled tab shows only its title in the sidebar.
+- The right-click menu and popups match the sidebar: rounded border, the terminal's background, the highlighted item in the accent blue.
+
+### Fixed
+
+- The right-click menu stays open after the button is released (tmux 3.5 or newer).
+- Esc and ctrl+c close sirb's popups (new Agent, merge, rename).
+- The sidebar no longer leaves a second copy of itself after a resize, and scrolls when it is taller than its pane.
+
 ## [v0.1.1] - 2026-11-25
 
 ### Changed
