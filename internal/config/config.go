@@ -24,6 +24,10 @@ type HeadroomCfg struct {
 type Global struct {
 	Full     Thresholds  `toml:"full"`
 	Headroom HeadroomCfg `toml:"headroom"`
+	Machines []Machine   `toml:"machines"`
+	Sync     struct {
+		MCP []string `toml:"mcp"`
+	} `toml:"sync"`
 }
 
 type Workspace struct {
