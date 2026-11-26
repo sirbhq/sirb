@@ -268,7 +268,7 @@ Out of scope (wave 3 or later): Cloud Machines and spend; the launchd/systemd ba
 ### Task 9: Checkpoints to `refs/sirb/checkpoints/<agent>`
 
 **Files:**
-- Modify: `internal/gitx/gitx.go`, `internal/agent/observe.go`
+- Modify: `internal/gitx/gitx.go`, `internal/agent/observe.go`, `internal/adapter/*.go` (`SaveSession`)
 - Test: `internal/gitx/gitx_test.go`, `internal/agent/observe_test.go`
 
 **Interfaces:**
@@ -320,7 +320,7 @@ Out of scope (wave 3 or later): Cloud Machines and spend; the launchd/systemd ba
 ### Task 11: Restart a `lost` Agent from its Checkpoint, conversation included
 
 **Files:**
-- Modify: `internal/agent/manage.go`, `internal/cli/resume.go`, `internal/tui/sidebar.go` (`r` on `lost`), `internal/adapter/*.go`, `internal/remote/helper.go` (`start` takes session files)
+- Modify: `internal/agent/manage.go`, `internal/cli/resume.go`, `internal/tui/sidebar.go` (`r` on `lost`), `internal/adapter/*.go`, `internal/helper/helper.go` (`start` takes session files)
 - Test: `internal/agent/manage_test.go`, `internal/adapter/adapter_test.go`
 
 **Interfaces:**
