@@ -15,7 +15,7 @@ import (
 )
 
 // sirbBinary finds the sirb that resumed windows run. Tests replace it.
-var sirbBinary = SirbBinary
+var sirbBinary = Binary
 
 // Resolve finds one Agent by full ID ("<workspace>/<name>") or by bare name.
 // A bare name that more than one Workspace has is an error listing the IDs.

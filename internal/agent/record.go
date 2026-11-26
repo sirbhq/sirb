@@ -73,6 +73,10 @@ type Record struct {
 // ID is the Agent's "<workspace>/<name>".
 func (r Record) ID() string { return r.Workspace + "/" + r.Name }
 
+// Remote reports whether r runs on an Owned Machine. On the Machine Helper
+// itself Machine is empty: there the Agent is local.
+func (r Record) Remote() bool { return r.Machine != "" && r.Machine != config.Laptop }
+
 // Plain reports whether r is a plain tab: a shell with no Worktree, no
 // branch and no commits (a shell tab with a Worktree is not plain).
 func (r Record) Plain() bool { return r.CLI == Shell && r.Worktree == "" }

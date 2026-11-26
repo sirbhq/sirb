@@ -1,0 +1,164 @@
+// Package helper is the Machine Helper: the sirb on an Owned Machine that
+// runs Agents in its own tmux, records and watcher. The laptop drives it over
+// ssh (`sirb helper ...`). Everything here runs with SIRB_HELPER=1.
+package helper
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/sirbhq/sirb/internal/adapter"
+	"github.com/sirbhq/sirb/internal/agent"
+	"github.com/sirbhq/sirb/internal/config"
+	"github.com/sirbhq/sirb/internal/gitx"
+	"github.com/sirbhq/sirb/internal/tmux"
+	"github.com/sirbhq/sirb/internal/usage"
+)
+
+// StartReq is one Agent to start, read as JSON on stdin by `sirb helper start`.
+type StartReq struct {
+	Workspace, Name, CLI, Task, Branch, Base string
+	Login                                    map[string]string
+	Resume                                   bool // continue the CLI's last session
+}
+
+// AgentStatus is one Agent as `sirb helper status` reports it.
+type AgentStatus struct {
+	ID              string
+	State           agent.State
+	Detected, Title string
+	SubAgents       int
+	CPU             float64
+	MemMB           int
+	Tokens          *usage.Tokens
+}
+
+// Status is what `sirb helper status` prints.
+type Status struct {
+	Machine usage.MachineStatus
+	Agents  []AgentStatus
+	Version string
+}
+
+// Helper drives the Machine Helper's tmux server.
+type Helper struct {
+	Tmux *tmux.Client
+	Sirb string // the sirb Agent windows run
+}
+
+// New returns the Helper with its tmux server running: HelperConf, and the
+// watcher (`sirb watch`) in session _sirb.
+func New() (*Helper, error) {
+	sirb, err := agent.Binary()
+	if err != nil {
+		return nil, err
+	}
+	tm, err := tmux.New()
+	if err != nil {
+		return nil, err
+	}
+	tm.ConfPath = filepath.Join(config.Home(), "helper-tmux.conf")
+	tm.ConfText, tm.ConfIfMissing = tmux.HelperConf(sirb), false
+	tm.WatchCmd = []string{sirb, "watch"}
+	return &Helper{Tmux: tm, Sirb: sirb}, tm.Ensure()
+}
+
+// Repo is the Workspace's bare repo on this Machine.
+func Repo(ws string) string { return filepath.Join(config.Home(), "repos", ws+".git") }
+
+// Start makes the Agent's Worktree from Base in the Workspace's bare repo on
+// a new Branch and runs its CLI in session a-<ws>-<agent>.
+func (h *Helper) Start(req StartReq) (agent.Record, error) {
+	id := req.Workspace + "/" + req.Name
+	if err := agent.ValidID(id); err != nil {
+		return agent.Record{}, err
+	}
+	if len(req.Login) > 0 {
+		return agent.Record{}, errors.New("Provider Logins are not supported on a Machine Helper yet")
+	}
+	if req.Base == "" {
+		return agent.Record{}, errors.New("no Base commit")
+	}
+	if req.Branch == "" {
+		req.Branch = "sirb/" + req.Name
+	}
+	ad, err := adapter.Get(req.CLI)
+	if err != nil {
+		return agent.Record{}, err
+	}
+	if _, err := exec.LookPath(ad.Binary()); err != nil {
+		return agent.Record{}, fmt.Errorf("%s is not installed or not on PATH", ad.Binary())
+	}
+	if _, err := agent.Load(id); err == nil {
+		return agent.Record{}, fmt.Errorf("%s already exists", id)
+	}
+	root := Repo(req.Workspace)
+	if _, err := os.Stat(root); err != nil {
+		return agent.Record{}, fmt.Errorf("no repo for Workspace %s: %w", req.Workspace, err)
+	}
+	now := time.Now()
+	rec := agent.Record{
+		Workspace: req.Workspace, Name: req.Name, CLI: req.CLI, Task: req.Task,
+		Root: root, Worktree: config.WorktreeDir(req.Workspace, req.Name), Branch: req.Branch,
+		Base: req.Base, State: agent.Working, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := gitx.AddWorktree(root, rec.Worktree, rec.Branch, rec.Base); err != nil {
+		return agent.Record{}, err
+	}
+	var env map[string]string
+	if req.Resume {
+		env = map[string]string{"SIRB_RESUME": "1"}
+	}
+	return agent.Launch(h.Tmux, rec, h.Sirb, env)
+}
+
+// Status measures the Machine and every Agent on it. Version is the caller's.
+func (h *Helper) Status() (Status, error) {
+	m, err := usage.Machine()
+	if err != nil {
+		return Status{}, err
+	}
+	m.Name, _ = os.Hostname()
+	recs, err := agent.List()
+	if err != nil {
+		return Status{}, err
+	}
+	p := agent.NewProbe(h.Tmux)
+	p.DiffStat = nil // the laptop diffs its fetched Result Branch
+	st := Status{Machine: m, Agents: []AgentStatus{}}
+	for _, r := range recs {
+		row := p.BuildRow(r)
+		st.Agents = append(st.Agents, AgentStatus{
+			ID: r.ID(), State: r.State, Detected: r.Detected, Title: r.Title, SubAgents: r.SubAgents,
+			CPU: row.CPU, MemMB: row.Mem, Tokens: row.Tokens,
+		})
+	}
+	return st, nil
+}
+
+func (h *Helper) Stop(id string) error   { return agent.Stop(h.Tmux, id) }
+func (h *Helper) Resume(id string) error { return agent.Resume(h.Tmux, id) }
+
+// Rm stops the Agent and deletes its session, Worktree, Branch and record.
+// The laptop has fetched what it wants to keep first.
+func (h *Helper) Rm(id string) error { return agent.Remove(h.Tmux, id, true, true) }
+
+// Attach replaces this process with a tmux client on the Agent's session.
+func (h *Helper) Attach(id string) error {
+	rec, err := agent.Load(id)
+	if err != nil {
+		return err
+	}
+	bin, err := exec.LookPath("tmux")
+	if err != nil {
+		return err
+	}
+	os.Unsetenv("TMUX")
+	return syscall.Exec(bin, []string{"tmux", "-L", h.Tmux.Socket, "-f", h.Tmux.ConfPath,
+		"attach-session", "-t", "=" + agent.HelperSession(rec)}, os.Environ())
+}

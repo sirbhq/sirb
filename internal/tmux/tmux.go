@@ -165,7 +165,16 @@ func (c *Client) Ensure() error {
 // NewWindow starts cmd in a new detached window of session and returns its pane id.
 // env holds non-secret values only (they are visible in the tmux command line).
 func (c *Client) NewWindow(session, name, dir string, cmd []string, env map[string]string) (string, error) {
-	args := []string{"new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "=" + session + ":", "-n", name, "-c", dir}
+	return c.newPane([]string{"new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "=" + session + ":", "-n", name, "-c", dir}, cmd, env)
+}
+
+// NewSession starts cmd as the only window of a new detached session and
+// returns its pane id. env is as for NewWindow.
+func (c *Client) NewSession(session, dir string, cmd []string, env map[string]string) (string, error) {
+	return c.newPane([]string{"new-session", "-d", "-P", "-F", "#{pane_id}", "-s", session, "-c", dir}, cmd, env)
+}
+
+func (c *Client) newPane(args, cmd []string, env map[string]string) (string, error) {
 	keys := make([]string, 0, len(env))
 	for k := range env {
 		keys = append(keys, k)

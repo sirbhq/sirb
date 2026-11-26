@@ -56,6 +56,24 @@ bind q detach-client
 `
 }
 
+// HelperConf is the Machine Helper's tmux config. Nested inside the
+// dashboard, the inner tmux is invisible: no prefix, no status bar, no keys.
+// sirb is unused for now; the helper binds nothing to it.
+func HelperConf(sirb string) string {
+	return `set -g remain-on-exit on
+set -g mouse on
+set -g history-limit 50000
+set -g escape-time 10
+set -g status off
+set -g prefix None
+set -g prefix2 None
+unbind -a -T prefix
+unbind -a -T root
+unbind -a -T copy-mode
+unbind -a -T copy-mode-vi
+`
+}
+
 // shellQuote quotes s for sh as one word.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"

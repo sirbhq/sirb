@@ -49,6 +49,26 @@ type StartOpts struct {
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
+// OnHelper reports whether this sirb is a Machine Helper (SIRB_HELPER=1):
+// each Agent gets its own tmux session, .sirb.toml comes from the Worktree
+// (Root is a bare repo) and no keychain or desktop notification is used.
+func OnHelper() bool { return os.Getenv("SIRB_HELPER") == "1" }
+
+// Binary is the sirb that Agent windows run: $SIRB_BIN when set (inside an
+// Agent's pane, and in tests), else the running executable.
+func Binary() (string, error) {
+	if b := os.Getenv("SIRB_BIN"); b != "" {
+		return b, nil
+	}
+	return SirbBinary()
+}
+
+// ValidID returns an error unless id is "<workspace>/<name>" of valid names.
+func ValidID(id string) error {
+	_, _, err := splitID(id)
+	return err
+}
+
 // SirbBinary returns the absolute path of the running sirb, symlinks resolved.
 func SirbBinary() (string, error) {
 	p, err := os.Executable()
@@ -265,7 +285,13 @@ func start(o StartOpts) (rec Record, err error) {
 	if !shell && len(cfg.Permissions.Allow) > 0 && !ad.CanPreApprove() {
 		note("note: " + ad.Name() + " can't pre-approve commands; it will ask for each one")
 	}
-	// From here on any failure undoes the Worktree, its branch and the record.
+	return Launch(o.Tmux, rec, sirb, nil)
+}
+
+// Launch saves rec, whose Worktree gitx.AddWorktree has just made, and opens
+// its tmux window with extraEnv added to its env. Any failure undoes the
+// Worktree, its branch and the record.
+func Launch(c *tmux.Client, rec Record, sirb string, extraEnv map[string]string) (_ Record, err error) {
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, rollback(rec))
@@ -275,12 +301,9 @@ func start(o StartOpts) (rec Record, err error) {
 	if err = Save(rec); err != nil {
 		return rec, err
 	}
-
-	pane, err := openWindow(o.Tmux, rec, sirb, nil, nil)
-	if err != nil {
+	if rec.PaneID, err = openWindow(c, rec, sirb, extraEnv, nil); err != nil {
 		return rec, err
 	}
-	rec.PaneID = pane
 	return rec, nil
 }
 
@@ -291,7 +314,7 @@ func start(o StartOpts) (rec Record, err error) {
 // record. A failure after the window exists closes it again.
 func openWindow(c *tmux.Client, rec Record, sirb string, extraEnv map[string]string, apply func(*Record)) (string, error) {
 	tenv := map[string]string{"SIRB_AGENT": rec.ID(), "SIRB_BIN": sirb}
-	for _, k := range []string{"SIRB_HOME", "SIRB_KEYCHAIN_SERVICE", "SIRB_TMUX_SOCKET", "PATH"} {
+	for _, k := range []string{"SIRB_HOME", "SIRB_KEYCHAIN_SERVICE", "SIRB_TMUX_SOCKET", "SIRB_HELPER", "PATH"} {
 		if v := os.Getenv(k); v != "" {
 			tenv[k] = v
 		}
@@ -303,7 +326,19 @@ func openWindow(c *tmux.Client, rec Record, sirb string, extraEnv map[string]str
 	if rec.CLI == Shell {
 		verb = "exec-shell"
 	}
-	pane, err := c.NewWindow("agents", rec.ID(), rec.workDir(), []string{sirb, verb, rec.ID()}, tenv)
+	cmd := []string{sirb, verb, rec.ID()}
+	var pane string
+	var err error
+	if OnHelper() {
+		// Its own session, so two attached laptops never switch each
+		// other's window. A stopped Agent's session may linger with a dead
+		// pane (remain-on-exit): replace it.
+		s := HelperSession(rec)
+		c.Run("kill-session", "-t", "="+s)
+		pane, err = c.NewSession(s, rec.workDir(), cmd, tenv)
+	} else {
+		pane, err = c.NewWindow("agents", rec.ID(), rec.workDir(), cmd, tenv)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -319,6 +354,18 @@ func openWindow(c *tmux.Client, rec Record, sirb string, extraEnv map[string]str
 		return "", errors.Join(err, c.Kill(pane))
 	}
 	return pane, nil
+}
+
+// HelperSession is the tmux session of an Agent on a Machine Helper.
+func HelperSession(rec Record) string { return "a-" + rec.Workspace + "-" + rec.Name }
+
+// configDir is where rec's .sirb.toml is read: its Root, or on a Machine
+// Helper (whose Root is a bare repo) its Worktree.
+func (r Record) configDir() string {
+	if OnHelper() {
+		return r.Worktree
+	}
+	return r.Root
 }
 
 // rollback undoes a Start that failed after AddWorktree. The branch was
@@ -440,15 +487,13 @@ func Exec(id string) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := config.LoadWorkspace(rec.Root)
+	cfg, err := config.LoadWorkspace(rec.configDir())
 	if err != nil {
 		return err
 	}
-	sirb := os.Getenv("SIRB_BIN")
-	if sirb == "" {
-		if sirb, err = SirbBinary(); err != nil {
-			return err
-		}
+	sirb, err := Binary()
+	if err != nil {
+		return err
 	}
 	penv, pargs, err := ad.Prepare(config.AgentDir(rec.Workspace, rec.Name), rec.Root, rec.Worktree, cfg.Permissions.Allow, sirb)
 	if err != nil {
@@ -458,8 +503,10 @@ func Exec(id string) error {
 	for k, v := range penv {
 		extra[k] = v
 	}
-	for k, v := range loginEnv(rec.CLI, os.Stderr) {
-		extra[k] = v
+	if !OnHelper() { // a remote Agent gets its Provider Login as env, not from a keychain
+		for k, v := range loginEnv(rec.CLI, os.Stderr) {
+			extra[k] = v
+		}
 	}
 	env := mergeEnv(os.Environ(), extra)
 	runSetup(cfg, rec)
@@ -501,7 +548,7 @@ func ExecShell(id string) error {
 		return err
 	}
 	if !rec.Plain() {
-		cfg, err := config.LoadWorkspace(rec.Root)
+		cfg, err := config.LoadWorkspace(rec.configDir())
 		if err != nil {
 			return err
 		}

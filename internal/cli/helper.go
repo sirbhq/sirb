@@ -1,0 +1,62 @@
+package cli
+
+import (
+	"encoding/json"
+	"os"
+
+	"github.com/sirbhq/sirb/internal/config"
+	"github.com/sirbhq/sirb/internal/helper"
+	"github.com/spf13/cobra"
+)
+
+// The Machine Helper's verbs, run by the laptop over ssh. They always speak
+// JSON.
+func init() {
+	h := &cobra.Command{
+		Use:    "helper",
+		Short:  "Machine Helper verbs, run by the laptop over ssh (internal)",
+		Hidden: true,
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			os.Setenv("SIRB_HELPER", "1") // before the tmux server starts: its windows inherit it
+			return config.CheckHome()
+		},
+	}
+	verb := func(use string, nargs int, run func(cmd *cobra.Command, hp *helper.Helper, args []string) error) {
+		h.AddCommand(&cobra.Command{
+			Use:  use,
+			Args: cobra.ExactArgs(nargs),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				hp, err := helper.New()
+				if err != nil {
+					return err
+				}
+				return run(cmd, hp, args)
+			},
+		})
+	}
+	writeJSON := func(cmd *cobra.Command, v any) error { return json.NewEncoder(cmd.OutOrStdout()).Encode(v) }
+	verb("start", 0, func(cmd *cobra.Command, hp *helper.Helper, _ []string) error {
+		var req helper.StartReq
+		if err := json.NewDecoder(cmd.InOrStdin()).Decode(&req); err != nil {
+			return err
+		}
+		rec, err := hp.Start(req)
+		if err != nil {
+			return err
+		}
+		return writeJSON(cmd, rec)
+	})
+	verb("status", 0, func(cmd *cobra.Command, hp *helper.Helper, _ []string) error {
+		st, err := hp.Status()
+		if err != nil {
+			return err
+		}
+		st.Version = Version
+		return writeJSON(cmd, st)
+	})
+	verb("stop <id>", 1, func(_ *cobra.Command, hp *helper.Helper, a []string) error { return hp.Stop(a[0]) })
+	verb("resume <id>", 1, func(_ *cobra.Command, hp *helper.Helper, a []string) error { return hp.Resume(a[0]) })
+	verb("rm <id>", 1, func(_ *cobra.Command, hp *helper.Helper, a []string) error { return hp.Rm(a[0]) })
+	verb("attach <id>", 1, func(_ *cobra.Command, hp *helper.Helper, a []string) error { return hp.Attach(a[0]) })
+	root.AddCommand(h)
+}
