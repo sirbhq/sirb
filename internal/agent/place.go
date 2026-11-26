@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"sync"
 	"time"
 
 	"github.com/sirbhq/sirb/internal/config"
@@ -14,34 +15,59 @@ var laptopStatus = usage.Machine
 // pollStatus asks a Machine for its status once, within 5 s. Tests replace it.
 var pollStatus = func(m config.Machine) (RemoteStatus, error) { return pollWithin(m, 5*time.Second) }
 
-// candidates is the laptop and the Owned Machines, in order, for Placement.
-// An Owned Machine's status is the cache when under 10 s old, else one poll;
-// one that doesn't answer is unreachable.
-func candidates(g config.Global) (laptop place.Candidate, owned []place.Candidate, err error) {
+// placeNew picks the Machine for a new Agent. The laptop is measured first;
+// only when Placement would skip it are the Owned Machines looked at (and
+// polled, in parallel, so the worst case is one 5 s timeout).
+func placeNew(g config.Global) (name, note string, err error) {
+	laptop, err := laptopCandidate()
+	if err != nil {
+		return config.Laptop, "", err
+	}
+	// With no Owned Machine Choose notes only when the laptop is skipped.
+	if name, note = place.Choose(g, laptop, nil); note == "" {
+		return name, "", nil
+	}
+	owned, err := ownedCandidates(g)
+	if err != nil {
+		return config.Laptop, "", err
+	}
+	name, note = place.Choose(g, laptop, owned)
+	return name, note, nil
+}
+
+func laptopCandidate() (place.Candidate, error) {
+	ls, err := laptopStatus()
+	return place.Candidate{Name: config.Laptop, Status: ls, Reachable: true}, err
+}
+
+// ownedCandidates are the Owned Machines, in order. A status is the cache
+// when under 10 s old, else one poll; a Machine that doesn't answer is
+// unreachable. Agents counts the local records not stopped.
+func ownedCandidates(g config.Global) ([]place.Candidate, error) {
 	recs, err := List()
 	if err != nil {
-		return
+		return nil, err
 	}
 	count := map[string]int{}
 	for _, r := range recs {
-		if r.State == Stopped || (r.Plain() && !r.Remote()) {
-			continue
+		if r.State != Stopped {
+			count[r.Machine]++
 		}
-		count[r.Machine]++
 	}
-	ls, err := laptopStatus()
-	if err != nil {
-		return
+	owned := make([]place.Candidate, len(g.Machines))
+	var wg sync.WaitGroup
+	for i, m := range g.Machines {
+		owned[i] = place.Candidate{Name: m.Name, Agents: count[m.Name], MaxAgents: m.MaxAgents}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if st, at, ok := MachineStatus(m.Name); ok && time.Since(at) < 10*time.Second {
+				owned[i].Status, owned[i].Reachable = st.Machine, true
+			} else if st, err := pollStatus(m); err == nil {
+				owned[i].Status, owned[i].Reachable = st.Machine, true
+			}
+		}()
 	}
-	laptop = place.Candidate{Name: config.Laptop, Status: ls, Agents: count[config.Laptop], Reachable: true}
-	for _, m := range g.Machines {
-		c := place.Candidate{Name: m.Name, Agents: count[m.Name], MaxAgents: m.MaxAgents}
-		if st, at, ok := MachineStatus(m.Name); ok && time.Since(at) < 10*time.Second {
-			c.Status, c.Reachable = st.Machine, true
-		} else if st, err := pollStatus(m); err == nil {
-			c.Status, c.Reachable = st.Machine, true
-		}
-		owned = append(owned, c)
-	}
-	return laptop, owned, nil
+	wg.Wait()
+	return owned, nil
 }

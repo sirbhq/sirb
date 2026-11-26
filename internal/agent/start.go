@@ -206,11 +206,19 @@ func start(o StartOpts) (rec Record, err error) {
 	shell := o.CLI == Shell
 	if o.On == "" && !o.Force {
 		o.On = config.Laptop
-		if g, err := config.LoadGlobal(); err != nil {
+		g, err := config.LoadGlobal()
+		if err != nil {
 			return Record{}, err
-		} else if laptop, owned, err := candidates(g); err == nil {
-			var why string
-			o.On, why = place.Choose(g, laptop, owned)
+		}
+		if shell {
+			// A shell tab always runs on the laptop; a busy laptop only warns.
+			if l, err := laptopCandidate(); err == nil {
+				if _, why := place.Choose(g, l, nil); why != "" {
+					note(why)
+				}
+			}
+		} else if on, why, err := placeNew(g); err == nil {
+			o.On = on
 			if why != "" {
 				note(why)
 			}

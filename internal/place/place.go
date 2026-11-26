@@ -27,6 +27,8 @@ type Candidate struct {
 func Choose(g config.Global, laptop Candidate, owned []Candidate) (name, note string) {
 	why, busy := "", false
 	if busy, why = usage.Full(laptop.Status, g); !busy {
+		// Not usage.LocalFull's Headroom (MemoryGB alone): placing needs room
+		// for one more Agent.
 		if need := g.Headroom.MemoryGB + agentGB; laptop.Status.MemAvailGB < need {
 			busy, why = true, fmt.Sprintf("free memory %.1f GB < %.0f GB", laptop.Status.MemAvailGB, need)
 		}
