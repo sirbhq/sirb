@@ -17,7 +17,7 @@ func RepoPath(ws string) string { return ".sirb/repos/" + ws + ".git" }
 func (c Conn) git(root string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "GIT_SSH_COMMAND="+c.GitSSH())
+	cmd.Env = append(os.Environ(), "GIT_SSH_COMMAND="+c.GitSSH(), "LC_ALL=C")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("machine %s: git %s: %v: %s", c.Name, args[0], err, strings.TrimSpace(string(out)))
@@ -30,7 +30,7 @@ func PushBase(c Conn, root, ws, agent, base string) error {
 	if _, err := c.Run(nil, "git", "init", "--bare", "-q", RepoPath(ws)); err != nil {
 		return err
 	}
-	_, err := c.git(root, "push", "-q", c.Target+":"+RepoPath(ws), base+":refs/sirb/base/"+agent)
+	_, err := c.git(root, "push", "-q", c.Target+":"+RepoPath(ws), "+"+base+":refs/sirb/base/"+agent)
 	return err
 }
 
@@ -47,7 +47,10 @@ func FetchResults(c Conn, root, ws, agent string) (time.Time, error) {
 	now := time.Now()
 	dir := config.AgentDir(ws, agent)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return now, err
+		return time.Time{}, err
 	}
-	return now, os.WriteFile(filepath.Join(dir, "fetched"), []byte(now.Format(time.RFC3339)), 0o644)
+	if err := os.WriteFile(filepath.Join(dir, "fetched"), []byte(now.Format(time.RFC3339)), 0o644); err != nil {
+		return time.Time{}, err
+	}
+	return now, nil
 }

@@ -52,11 +52,20 @@ func TestPushBaseWithUncommittedChanges(t *testing.T) {
 	if err := PushBase(conn(), root, "ws", "a", base); err != nil {
 		t.Fatalf("second push: %v", err)
 	}
+	os.WriteFile(filepath.Join(root, "dirty.txt"), []byte("wip2\n"), 0o644)
+	base2, err := gitx.Base(root)
+	if err != nil || base2 == base {
+		t.Fatalf("new base %q err %v", base2, err)
+	}
+	if err := PushBase(conn(), root, "ws", "a", base2); err != nil {
+		t.Fatalf("push of a diverged base: %v", err)
+	}
+	base = base2
 	bare := filepath.Join(home, RepoPath("ws"))
 	if got := git(t, bare, "rev-parse", "refs/sirb/base/a"); got != base {
 		t.Fatalf("base ref %s, want %s", got, base)
 	}
-	if got := git(t, bare, "show", "refs/sirb/base/a:dirty.txt"); got != "wip" {
+	if got := git(t, bare, "show", "refs/sirb/base/a:dirty.txt"); got != "wip2" {
 		t.Fatalf("dirty file %q", got)
 	}
 }
