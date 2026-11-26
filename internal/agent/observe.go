@@ -33,6 +33,7 @@ func transition(r *Record, to State) func() error {
 	if r.State == to {
 		return nil
 	}
+	from := r.State
 	r.State = to
 	r.UpdatedAt = time.Now()
 	if to == Done {
@@ -52,7 +53,7 @@ func transition(r *Record, to State) func() error {
 				err = fmt.Errorf("commit %s: %w", id, cerr)
 			}
 		}
-		if to == Blocked {
+		if to == Blocked && from != Lost { // back from lost: it already notified
 			// A failed notification is not worth reporting.
 			_ = send(name+" needs you", ws)
 		}

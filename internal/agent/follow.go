@@ -37,6 +37,9 @@ const (
 	pollEvery  = 3 * time.Second
 	lostAfter  = 60 * time.Second
 	fetchEvery = 5 * time.Minute
+	// pollTimeout bounds one `helper status`, so a hung ssh never stalls
+	// following.
+	pollTimeout = 15 * time.Second
 )
 
 // Follower keeps the laptop's records of remote Agents in step with their
@@ -52,7 +55,7 @@ type Follower struct {
 
 func pollSSH(m config.Machine) (RemoteStatus, error) {
 	var st RemoteStatus
-	out, err := remote.Dial(m).Run(nil, remote.HelperPath, "helper", "status")
+	out, err := remote.Dial(m).RunTimeout(pollTimeout, nil, remote.HelperPath, "helper", "status")
 	if err == nil {
 		err = json.Unmarshal([]byte(out), &st)
 	}
@@ -71,6 +74,33 @@ type machineCache struct {
 
 func machineCachePath(name string) string {
 	return filepath.Join(config.Home(), "machines", name+".json")
+}
+
+// writeCache writes the Machine's cache atomically: a temp file, then rename.
+func writeCache(name string, mc machineCache) error {
+	b, err := json.Marshal(mc)
+	if err != nil {
+		return err
+	}
+	path := machineCachePath(name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+name+".*.tmp")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(b)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+	}
+	return err
 }
 
 // MachineStatus is the Machine's last answer to `helper status` and when it
@@ -109,6 +139,14 @@ func (f *Follower) Follow(c *tmux.Client, now time.Time) error {
 			byMachine[r.Machine] = append(byMachine[r.Machine], r)
 		}
 	}
+	// A Machine with nothing left to follow forgets its outage: a new
+	// Agent there must not be lost at once.
+	for name := range f.polled {
+		if byMachine[name] == nil {
+			delete(f.polled, name)
+			delete(f.failSince, name)
+		}
+	}
 	var g config.Global
 	if len(byMachine) > 0 {
 		if g, err = config.LoadGlobal(); err != nil {
@@ -139,10 +177,7 @@ func (f *Follower) Follow(c *tmux.Client, now time.Time) error {
 			continue
 		}
 		delete(f.failSince, name)
-		if b, err := json.Marshal(machineCache{st, now}); err == nil {
-			os.MkdirAll(filepath.Dir(machineCachePath(name)), 0o700)
-			errs = append(errs, os.WriteFile(machineCachePath(name), b, 0o600))
-		}
+		errs = append(errs, writeCache(name, machineCache{st, now}))
 		for _, r := range rs {
 			errs = append(errs, f.apply(c, m, r, st, now))
 		}
@@ -196,8 +231,17 @@ func (f *Follower) apply(c *tmux.Client, m config.Machine, r Record, st RemoteSt
 		return err
 	}
 	sirb, serr := sirbBinary()
-	if serr == nil {
-		_, serr = openWindow(c, r, sirb, nil, nil)
+	if serr != nil {
+		return errors.Join(err, serr)
+	}
+	// The new pane is saved only if the record is still as read (the
+	// follow guard); otherwise a Stop or Resume won and it is closed again.
+	// Stop also closes one it finds saved after it read the record.
+	_, serr = openWindow(c, r, sirb, nil, func(cur *Record) bool {
+		return cur.State != Stopped && cur.PaneID == r.PaneID
+	})
+	if errors.Is(serr, errStale) {
+		return err
 	}
 	if p, ok := panes[r.PaneID]; serr == nil && ok && p.Dead && p.Agent == r.ID() {
 		serr = c.Kill(r.PaneID)

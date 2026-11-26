@@ -3,12 +3,14 @@ package remote
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/sirbhq/sirb/internal/config"
 )
@@ -32,6 +34,9 @@ func opts() []string {
 		"-o", "ControlPersist=10m",
 		"-o", "BatchMode=yes",
 		"-o", "ConnectTimeout=10",
+		// A master gone stale after sleep or a Wi-Fi change fails in 10s.
+		"-o", "ServerAliveInterval=5",
+		"-o", "ServerAliveCountMax=2",
 		"-o", "StrictHostKeyChecking=accept-new",
 	}
 }
@@ -57,10 +62,22 @@ func (c Conn) Args(tty bool, argv ...string) []string {
 
 // Run executes argv on the Machine and returns stdout.
 func (c Conn) Run(stdin io.Reader, argv ...string) (string, error) {
+	return c.RunTimeout(0, stdin, argv...)
+}
+
+// RunTimeout is Run, killed after d (0: no limit).
+func (c Conn) RunTimeout(d time.Duration, stdin io.Reader, argv ...string) (string, error) {
 	if err := os.MkdirAll(filepath.Join(config.Home(), "ssh"), 0o700); err != nil {
 		return "", err
 	}
-	cmd := exec.Command(SSHBinary(), c.Args(false, argv...)...)
+	ctx := context.Background()
+	if d > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, d)
+		defer cancel()
+	}
+	cmd := exec.CommandContext(ctx, SSHBinary(), c.Args(false, argv...)...)
+	cmd.WaitDelay = time.Second // children holding stdout open don't keep us waiting
 	cmd.Stdin = stdin
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb

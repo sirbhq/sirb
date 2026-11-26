@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sirbhq/sirb/internal/config"
 	"github.com/sirbhq/sirb/internal/testenv"
@@ -44,9 +45,20 @@ func TestRunErrorNamesMachine(t *testing.T) {
 
 func TestArgsOptions(t *testing.T) {
 	args := strings.Join(conn().Args(true, "x"), " ")
-	for _, w := range []string{"BatchMode=yes", "-tt", "ControlPath=" + filepath.Join(config.Home(), "ssh") + "/%C", " -- me@host 'x'"} {
+	for _, w := range []string{"BatchMode=yes", "ServerAliveInterval=5", "ServerAliveCountMax=2", "-tt", "ControlPath=" + filepath.Join(config.Home(), "ssh") + "/%C", " -- me@host 'x'"} {
 		if !strings.Contains(args, w) {
 			t.Errorf("%q missing from %q", w, args)
 		}
+	}
+}
+
+func TestRunTimeout(t *testing.T) {
+	testenv.FakeSSH(t)
+	start := time.Now()
+	if _, err := conn().RunTimeout(200*time.Millisecond, nil, "sleep", "30"); err == nil {
+		t.Fatal("a hung command returned no error")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("took %v", d)
 	}
 }

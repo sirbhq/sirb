@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -103,12 +104,19 @@ func Stop(c *tmux.Client, id string) error {
 	if rec.Worktree != "" && !rec.Remote() { // a plain tab has nothing to commit; the Helper commits a remote one
 		_, commitErr = gitx.CommitAll(rec.Worktree, rec.Branch, "sirb: "+rec.Name+" stopped")
 	}
+	var respawned string // a pane the Follower opened while this ran
 	if err := Update(id, func(r *Record) {
+		if r.PaneID != rec.PaneID {
+			respawned = r.PaneID
+		}
 		r.State = Stopped
 		r.Detected = ""
 		r.UpdatedAt = time.Now()
 	}); err != nil {
 		return errors.Join(commitErr, err)
+	}
+	if respawned != "" {
+		c.Kill(respawned)
 	}
 	if commitErr != nil {
 		return fmt.Errorf("commit %s: %w", id, commitErr)
@@ -177,11 +185,12 @@ func ResumeWith(c *tmux.Client, id string, extraEnv map[string]string) error {
 		}
 		env[k] = v
 	}
-	if _, err = openWindow(c, rec, sirb, env, func(r *Record) {
+	if _, err = openWindow(c, rec, sirb, env, func(r *Record) bool {
 		r.State = state
 		r.Detected = ""
 		r.Seen = false
 		r.UpdatedAt = time.Now()
+		return true
 	}); err != nil {
 		return err
 	}
@@ -250,6 +259,11 @@ func unmergedErr(rec Record) error {
 // never removed. A plain tab has neither: its record is all there is, and
 // deleteBranch is ignored.
 func Remove(c *tmux.Client, id string, deleteBranch, force bool) error {
+	return RemoveWarn(c, id, deleteBranch, force, os.Stderr)
+}
+
+// RemoveWarn is Remove, writing warnings to warn.
+func RemoveWarn(c *tmux.Client, id string, deleteBranch, force bool, warn io.Writer) error {
 	rec, err := Load(id)
 	if err != nil {
 		return err
@@ -260,7 +274,7 @@ func Remove(c *tmux.Client, id string, deleteBranch, force bool) error {
 		}
 	}
 	if rec.Remote() {
-		return removeRemote(c, rec, deleteBranch, force)
+		return removeRemote(c, rec, deleteBranch, force, warn)
 	}
 	if err := Stop(c, id); err != nil {
 		return err
@@ -328,11 +342,12 @@ func resumeRemote(rec Record) error {
 // unless deleteBranch. The remote Worktree path is never touched here: the
 // laptop may have its own file there. An unreachable Machine is refused
 // unless force: its Worktree can't be checked.
-func removeRemote(c *tmux.Client, rec Record, deleteBranch, force bool) error {
+func removeRemote(c *tmux.Client, rec Record, deleteBranch, force bool, warn io.Writer) error {
 	if err := FetchRemote(rec); err != nil {
 		if !force {
 			return fmt.Errorf("%s is unreachable, so %s's work can't be checked; pass --force to remove it anyway: %w", rec.Machine, rec.Name, err)
 		}
+		fmt.Fprintf(warn, "%s is unreachable; its Agent may still be running there\n", rec.Machine)
 	} else {
 		if deleteBranch && !force {
 			if err := CheckMerged(rec); err != nil {
@@ -349,9 +364,7 @@ func removeRemote(c *tmux.Client, rec Record, deleteBranch, force bool) error {
 	if rec.PaneID != "" {
 		if panes, err := c.Panes(); err == nil {
 			if p, ok := panes[rec.PaneID]; ok && p.Agent == rec.ID() {
-				if err := c.Kill(rec.PaneID); err != nil {
-					return err
-				}
+				c.Kill(rec.PaneID) // the remote side is gone: drop the record anyway
 			}
 		}
 	}

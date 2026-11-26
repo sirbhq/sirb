@@ -50,7 +50,7 @@ func TestDiffWhileUnreachable(t *testing.T) {
 	if _, err := agent.Load(rec.ID()); err != nil {
 		t.Fatalf("record gone after refused rm: %v", err)
 	}
-	if out, err := runErr(t, "rm", "--force", "a"); err != nil {
+	if out, err := runErr(t, "rm", "--force", "a"); err != nil || !strings.Contains(out, "homebox is unreachable; its Agent may still be running there") {
 		t.Fatalf("rm --force: %v\n%s", err, out)
 	}
 	if _, err := agent.Load(rec.ID()); err == nil {

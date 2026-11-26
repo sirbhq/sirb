@@ -188,3 +188,81 @@ func runHelper(t *testing.T, args ...string) (string, error) {
 	}
 	return remote.Dial(m).Run(nil, append([]string{remote.HelperPath}, args...)...)
 }
+
+// blocked → lost → blocked notifies once: coming back is silent.
+func TestBackFromLostIsSilent(t *testing.T) {
+	sent := captureSends(t)
+	e, f, rec, state, pollErr, _ := followEnv(t)
+	t0 := time.Unix(1_000_000, 0)
+	*state = Blocked
+	if got := stateAt(t, e, f, rec.ID(), t0); got != Blocked {
+		t.Fatalf("state = %s", got)
+	}
+	*pollErr = errors.New("no route to host")
+	stateAt(t, e, f, rec.ID(), t0.Add(10*time.Second))
+	if got := stateAt(t, e, f, rec.ID(), t0.Add(71*time.Second)); got != Lost {
+		t.Fatalf("state = %s", got)
+	}
+	*pollErr = nil
+	if got := stateAt(t, e, f, rec.ID(), t0.Add(80*time.Second)); got != Blocked {
+		t.Fatalf("state = %s", got)
+	}
+	if len(*sent) != 1 {
+		t.Fatalf("sends = %v", *sent)
+	}
+}
+
+// A Machine left with nothing to follow forgets its outage: a new Agent
+// there is not lost on its first failed poll.
+func TestOutageForgottenWhenMachineIdle(t *testing.T) {
+	e, f, rec, _, pollErr, _ := followEnv(t)
+	t0 := time.Unix(1_000_000, 0)
+	*pollErr = errors.New("no route to host")
+	stateAt(t, e, f, rec.ID(), t0)
+	if err := Delete(rec.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Follow(e.tm, t0.Add(10*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(rec); err != nil {
+		t.Fatal(err)
+	}
+	if got := stateAt(t, e, f, rec.ID(), t0.Add(70*time.Second)); got != Working {
+		t.Fatalf("new Agent at t=70: state = %s", got)
+	}
+}
+
+// A Machine whose poll hangs holds up nothing local: the watcher still
+// sees a local Agent's pane die.
+func TestHungPollDoesNotBlockObserve(t *testing.T) {
+	gitIdentity(t)
+	e, f, _, _, _, _ := followEnv(t)
+	local := e.start(t, "x")
+	waitDone(t, local)
+	entered, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	f.Poll = func(config.Machine) (RemoteStatus, error) {
+		close(entered)
+		<-release
+		return RemoteStatus{}, errors.New("released")
+	}
+	go f.Follow(e.tm, time.Now())
+	<-entered
+	if err := e.tm.Kill(local.PaneID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { var w Watcher; done <- w.Observe(e.tm, time.Now()) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Observe blocked behind a hung poll")
+	}
+	if got, _ := Load(local.ID()); got.State != Stopped {
+		t.Fatalf("local state = %s", got.State)
+	}
+}

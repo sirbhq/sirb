@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"strings"
 	"time"
 
@@ -23,27 +22,35 @@ func init() {
 			}
 			var w agent.Watcher
 			var f agent.Follower
-			logged := map[string]bool{} // errors currently being reported
-			for {
+			// Its own loop: a Machine slow to answer never holds up the
+			// local Agents. It ends with this process.
+			go everySecond(func() error { return f.Follow(tm, time.Now()) }, func() bool { return true })
+			everySecond(func() error { return w.Observe(tm, time.Now()) }, func() bool {
 				// Without a tmux server there is nothing to watch, and this
 				// window is going away with it.
-				if _, err := tm.Run("list-sessions"); err != nil {
-					return nil
-				}
-				// One error line per Agent; log each only when it first
-				// appears, not every second.
-				now := map[string]bool{}
-				if err := errors.Join(w.Observe(tm, time.Now()), f.Follow(tm, time.Now())); err != nil {
-					for _, line := range strings.Split(err.Error(), "\n") {
-						now[line] = true
-						if !logged[line] {
-							hookLog("watch: " + line)
-						}
-					}
-				}
-				logged = now
-				time.Sleep(time.Second)
-			}
+				_, err := tm.Run("list-sessions")
+				return err == nil
+			})
+			return nil
 		},
 	})
+}
+
+// everySecond runs pass while alive says so, logging each error line only
+// when it first appears, not every second.
+func everySecond(pass func() error, alive func() bool) {
+	logged := map[string]bool{} // errors currently being reported
+	for alive() {
+		now := map[string]bool{}
+		if err := pass(); err != nil {
+			for _, line := range strings.Split(err.Error(), "\n") {
+				now[line] = true
+				if !logged[line] {
+					hookLog("watch: " + line)
+				}
+			}
+		}
+		logged = now
+		time.Sleep(time.Second)
+	}
 }

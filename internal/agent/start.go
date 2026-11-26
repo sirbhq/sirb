@@ -331,8 +331,10 @@ func Launch(c *tmux.Client, r Record, sirb string, extraEnv map[string]string) (
 // it: env for the Agent and its hooks, `sirb exec-agent` (`sirb exec-shell`
 // for a shell tab) as the command, the pane tagged with the Agent. extraEnv adds to the env (Resume adds
 // SIRB_RESUME=1). The new PaneID is saved together with apply's change to the
+// record; an apply that returns false saves nothing, and the window is closed
+// again (errStale).
 // record. A failure after the window exists closes it again.
-func openWindow(c *tmux.Client, rec Record, sirb string, extraEnv map[string]string, apply func(*Record)) (string, error) {
+func openWindow(c *tmux.Client, rec Record, sirb string, extraEnv map[string]string, apply func(*Record) bool) (string, error) {
 	tenv := map[string]string{"SIRB_AGENT": rec.ID(), "SIRB_BIN": sirb}
 	for _, k := range []string{"SIRB_HOME", "SIRB_KEYCHAIN_SERVICE", "SIRB_TMUX_SOCKET", "SIRB_HELPER", "SIRB_SSH", "XDG_CONFIG_HOME", "PATH"} {
 		if v := os.Getenv(k); v != "" {
@@ -369,16 +371,22 @@ func openWindow(c *tmux.Client, rec Record, sirb string, extraEnv map[string]str
 	if err := c.TagPane(pane, rec.ID()); err != nil {
 		return "", errors.Join(err, c.Kill(pane))
 	}
+	stale := false
 	if err := Update(rec.ID(), func(r *Record) {
-		r.PaneID = pane
-		if apply != nil {
-			apply(r)
+		if stale = apply != nil && !apply(r); !stale {
+			r.PaneID = pane
 		}
 	}); err != nil {
 		return "", errors.Join(err, c.Kill(pane))
 	}
+	if stale {
+		return "", errors.Join(errStale, c.Kill(pane))
+	}
 	return pane, nil
 }
+
+// errStale is openWindow's error when its apply found the record changed.
+var errStale = errors.New("the record changed meanwhile")
 
 // HelperSession is the tmux session of an Agent on a Machine Helper. "_"
 // never appears in a name, so no two Agents share one.

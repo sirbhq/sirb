@@ -31,7 +31,7 @@ func init() {
 			if err := dash.Release(tm, rec.PaneID); err != nil {
 				return err
 			}
-			if err := agent.Remove(tm, rec.ID(), del, force); err != nil {
+			if err := agent.RemoveWarn(tm, rec.ID(), del, force, cmd.ErrOrStderr()); err != nil {
 				return err
 			}
 			human := rec.Name + " removed · branch " + rec.Branch + " kept"
