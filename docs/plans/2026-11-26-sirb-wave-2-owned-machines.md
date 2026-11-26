@@ -160,7 +160,7 @@ Out of scope (wave 3 or later): Cloud Machines and spend; the launchd/systemd ba
   - `TestHelperConfHasNoPrefix` asserts that `list-keys -T prefix` on a server started with `HelperConf` is empty, and that `status` is off.
   - `TestHelperNoNotifications`: with `SIRB_HELPER=1`, a `blocked` transition does not call `notify.Send`.
 - [ ] **Step 2:** Run `go test ./internal/helper`. Expected: FAIL.
-- [ ] **Step 3:** Implement on top of `agent.Start`'s pieces, not beside them. Split `start` into Worktree creation and `openWindow`, so the helper reuses `openWindow` with session `a-<ws>-<agent>`. `Exec` loads `.sirb.toml` from the Worktree when the record has no Root on disk (remote records set `Root` to the bare repo). The helper's tmux client uses `HelperConf` and `WatchCmd = [sirb, "watch"]`. Its watcher commits and checkpoints exactly as on the laptop.
+- [ ] **Step 3:** Implement on top of `agent.Start`'s pieces, not beside them. Split `start` into Worktree creation and `openWindow`, so the helper reuses `openWindow` with session `a_<ws>_<agent>`. `Exec` loads `.sirb.toml` from the Worktree when the record has no Root on disk (remote records set `Root` to the bare repo). The helper's tmux client uses `HelperConf` and `WatchCmd = [sirb, "watch"]`. Its watcher commits and checkpoints exactly as on the laptop.
 - [ ] **Step 4:** Run. Expected: PASS.
 - [ ] **Step 5:** Commit `feat: Machine Helper runs Agents in its own tmux`.
 
