@@ -42,7 +42,7 @@ bind -n MouseDown3Pane select-pane -t = \; send-keys -M
 bind -n MouseDrag1Border resize-pane -M
 bind -n MouseDrag1Pane if -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -M }
 bind -n WheelUpPane if -F "#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -e }
-bind -n DoubleClick1Pane select-pane -t = \; if -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -H ; send-keys -X select-word ; run-shell -d 0.3 ; send-keys -X copy-pipe-and-cancel }
+bind -n DoubleClick1Pane select-pane -t = \; if -F "#{||:#{mouse_hyperlink},#{m/r:https?://,#{mouse_line}}}" { run-shell -b ` + cmd("open-link #{q:mouse_x} #{q:mouse_line} #{q:mouse_hyperlink}") + ` } { if -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -H ; send-keys -X select-word ; run-shell -d 0.3 ; send-keys -X copy-pipe-and-cancel } }
 bind -n TripleClick1Pane select-pane -t = \; if -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -H ; send-keys -X select-line ; run-shell -d 0.3 ; send-keys -X copy-pipe-and-cancel }
 bind n display-popup -E -w 72 -h 14 ` + cmd("new --prompt") + `
 bind o display-popup -E -w 95% -h 85% ` + cmd("overview") + `
