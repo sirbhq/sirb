@@ -383,7 +383,7 @@ func TestLoginEnvWarnsWhenKeychainUnavailable(t *testing.T) {
 	var stderr strings.Builder
 
 	getLogin = func(string) (string, string, bool, error) { return "", "", false, errors.New("no keyring") }
-	if got := loginEnv("claude", &stderr); len(got) != 0 {
+	if got, _ := loginEnv("claude", &stderr); len(got) != 0 {
 		t.Fatalf("env = %v", got)
 	}
 	if want := "warning: keychain unavailable (no keyring); starting claude without a saved login\n"; stderr.String() != want {
@@ -392,7 +392,7 @@ func TestLoginEnvWarnsWhenKeychainUnavailable(t *testing.T) {
 
 	stderr.Reset()
 	getLogin = func(string) (string, string, bool, error) { return "TOK", "sek", true, nil }
-	if got := loginEnv("claude", &stderr); got["TOK"] != "sek" || stderr.Len() != 0 {
+	if got, _ := loginEnv("claude", &stderr); got["TOK"] != "sek" || stderr.Len() != 0 {
 		t.Fatalf("env = %v, stderr = %q", got, stderr.String())
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/sirbhq/sirb/internal/agent"
 	"github.com/sirbhq/sirb/internal/config"
 	"github.com/sirbhq/sirb/internal/gitx"
+	"github.com/sirbhq/sirb/internal/handoff"
 	"github.com/sirbhq/sirb/internal/tmux"
 	"github.com/sirbhq/sirb/internal/usage"
 )
@@ -78,9 +79,6 @@ func (h *Helper) Start(req StartReq) (agent.Record, error) {
 	if err := agent.ValidID(id); err != nil {
 		return agent.Record{}, err
 	}
-	if len(req.Login) > 0 {
-		return agent.Record{}, errors.New("Provider Logins are not supported on a Machine Helper yet")
-	}
 	if req.Base == "" {
 		return agent.Record{}, errors.New("no Base commit")
 	}
@@ -107,14 +105,50 @@ func (h *Helper) Start(req StartReq) (agent.Record, error) {
 		Root: root, Worktree: config.WorktreeDir(req.Workspace, req.Name), Branch: req.Branch,
 		Base: req.Base, State: agent.Working, CreatedAt: now, UpdatedAt: now,
 	}
-	if err := gitx.AddWorktree(root, rec.Worktree, rec.Branch, rec.Base); err != nil {
+	env := map[string]string{}
+	if req.Resume {
+		env["SIRB_RESUME"] = "1"
+	}
+	wait, err := serveLogin(req.Login, env)
+	if err != nil {
 		return agent.Record{}, err
 	}
-	var env map[string]string
-	if req.Resume {
-		env = map[string]string{"SIRB_RESUME": "1"}
+	if err := gitx.AddWorktree(root, rec.Worktree, rec.Branch, rec.Base); err != nil {
+		return agent.Record{}, errors.Join(err, wait(false))
 	}
-	return agent.Launch(h.Tmux, rec, h.Sirb, env)
+	if rec, err = agent.Launch(h.Tmux, rec, h.Sirb, env); err != nil {
+		return rec, errors.Join(err, wait(false))
+	}
+	if err := wait(true); err != nil {
+		return agent.Record{}, errors.Join(err, h.Rm(id))
+	}
+	return rec, nil
+}
+
+// loginTimeout is how long an Agent's exec-agent has to take its login.
+var loginTimeout = 30 * time.Second
+
+// serveLogin hands login, when there is one, to the Agent's exec-agent over
+// a one-shot socket (SIRB_LOGIN_SOCK, added to env). wait(true) blocks until
+// it was taken; wait(false), for a window that never opened, takes it back.
+func serveLogin(login, env map[string]string) (wait func(launched bool) error, err error) {
+	if len(login) == 0 {
+		return func(bool) error { return nil }, nil
+	}
+	sock, done, err := handoff.Serve(login, loginTimeout)
+	if err != nil {
+		return nil, err
+	}
+	env["SIRB_LOGIN_SOCK"] = sock
+	return func(launched bool) error {
+		if !launched {
+			handoff.Receive(sock) // nobody will: close it now
+		}
+		if err := <-done; err != nil && launched {
+			return fmt.Errorf("the Agent never took its Provider Login: %w", err)
+		}
+		return nil
+	}, nil
 }
 
 // Status measures the Machine and every Agent on it. Version is the caller's.
@@ -141,8 +175,28 @@ func (h *Helper) Status() (Status, error) {
 	return st, nil
 }
 
-func (h *Helper) Stop(id string) error   { return agent.Stop(h.Tmux, id) }
-func (h *Helper) Resume(id string) error { return agent.Resume(h.Tmux, id) }
+func (h *Helper) Stop(id string) error { return agent.Stop(h.Tmux, id) }
+
+// ResumeReq is read as JSON on stdin by `sirb helper resume`; empty stdin is
+// no Login.
+type ResumeReq struct{ Login map[string]string }
+
+// Resume reopens a stopped Agent, handing it login like Start. If the Agent
+// never takes it, the Agent is stopped again: it never runs without it.
+func (h *Helper) Resume(id string, login map[string]string) error {
+	env := map[string]string{}
+	wait, err := serveLogin(login, env)
+	if err != nil {
+		return err
+	}
+	if err := agent.ResumeWith(h.Tmux, id, env); err != nil {
+		return errors.Join(err, wait(false))
+	}
+	if err := wait(true); err != nil {
+		return errors.Join(err, h.Stop(id))
+	}
+	return nil
+}
 
 // Rm stops the Agent and deletes its session, Worktree, Branch and record.
 // The laptop has fetched what it wants to keep first.

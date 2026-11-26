@@ -106,10 +106,6 @@ func TestHelperStartRunsAgent(t *testing.T) {
 	base := setup(t)
 	req := StartReq{Workspace: "ws", Name: "a", CLI: "claude", Task: "do it", Branch: "sirb/a", Base: base}
 	h := newHelper(t)
-	if _, err := h.Start(StartReq{Workspace: "ws", Name: "b", CLI: "claude", Branch: "sirb/b", Base: base,
-		Login: map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "x"}}); err == nil {
-		t.Fatal("a Login was accepted before Task 5")
-	}
 	rec, err := h.Start(req)
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +148,7 @@ func TestHelperStopResumeRm(t *testing.T) {
 	if r, _ := agent.Load(rec.ID()); r.State != agent.Stopped {
 		t.Fatalf("after stop: %s", r.State)
 	}
-	if err := h.Resume(rec.ID()); err != nil {
+	if err := h.Resume(rec.ID(), nil); err != nil {
 		t.Fatal(err)
 	}
 	r, _ := agent.Load(rec.ID())

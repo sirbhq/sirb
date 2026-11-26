@@ -136,7 +136,11 @@ func waitExit(pids []int, timeout time.Duration) {
 // continues its last session (SIRB_RESUME=1). A shell tab gets a new shell,
 // idle. The old pane, if it is still
 // there and dead, is closed.
-func Resume(c *tmux.Client, id string) error {
+func Resume(c *tmux.Client, id string) error { return ResumeWith(c, id, nil) }
+
+// ResumeWith is Resume with extraEnv added to the window's env (non-secret
+// only, as for Launch).
+func ResumeWith(c *tmux.Client, id string, extraEnv map[string]string) error {
 	rec, err := Load(id)
 	if err != nil {
 		return err
@@ -154,6 +158,12 @@ func Resume(c *tmux.Client, id string) error {
 	env, state := map[string]string{"SIRB_RESUME": "1"}, Working
 	if rec.CLI == Shell {
 		env, state = nil, Idle // a fresh shell; nothing to continue
+	}
+	for k, v := range extraEnv {
+		if env == nil {
+			env = map[string]string{}
+		}
+		env[k] = v
 	}
 	if _, err = openWindow(c, rec, sirb, env, func(r *Record) {
 		r.State = state

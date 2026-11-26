@@ -16,6 +16,7 @@ import (
 	"github.com/sirbhq/sirb/internal/adapter"
 	"github.com/sirbhq/sirb/internal/config"
 	"github.com/sirbhq/sirb/internal/gitx"
+	"github.com/sirbhq/sirb/internal/handoff"
 	"github.com/sirbhq/sirb/internal/logins"
 	"github.com/sirbhq/sirb/internal/tmux"
 	"github.com/sirbhq/sirb/internal/usage"
@@ -464,20 +465,32 @@ func copyExtra(root, worktree, rel string) error {
 // getLogin reads the saved Provider Login. Tests replace it.
 var getLogin = logins.Get
 
-// loginEnv returns the env var holding the CLI's saved Provider Login, or
-// nothing. With no saved login the CLI runs with the user's own environment;
-// it may already be logged in on this laptop. An unavailable keychain is
-// warned about on stderr, not fatal.
-func loginEnv(cli string, stderr io.Writer) map[string]string {
+// loginEnv returns the env vars holding the CLI's Provider Login, or nothing.
+// With SIRB_LOGIN_SOCK set (a remote Agent) it is taken from the Machine
+// Helper's one-shot socket; failing that is fatal, so the CLI never runs
+// without it. Otherwise, off a Machine Helper, it is the keychain's: with no
+// saved login the CLI runs with the user's own environment, and an
+// unavailable keychain is warned about on stderr, not fatal.
+func loginEnv(cli string, stderr io.Writer) (map[string]string, error) {
+	if sock := os.Getenv("SIRB_LOGIN_SOCK"); sock != "" {
+		env, err := handoff.Receive(sock)
+		if err != nil {
+			return nil, fmt.Errorf("taking the Provider Login: %w", err)
+		}
+		return env, nil
+	}
+	if OnHelper() {
+		return nil, nil
+	}
 	name, secret, ok, err := getLogin(cli)
 	if err != nil {
 		fmt.Fprintf(stderr, "warning: keychain unavailable (%v); starting %s without a saved login\n", err, cli)
-		return nil
+		return nil, nil
 	}
 	if ok && name != "" {
-		return map[string]string{name: secret}
+		return map[string]string{name: secret}, nil
 	}
-	return nil
+	return nil, nil
 }
 
 // Exec prepares and replaces this process with the Agent's CLI. It runs
@@ -508,10 +521,12 @@ func Exec(id string) error {
 	for k, v := range penv {
 		extra[k] = v
 	}
-	if !OnHelper() { // a remote Agent gets its Provider Login as env, not from a keychain
-		for k, v := range loginEnv(rec.CLI, os.Stderr) {
-			extra[k] = v
-		}
+	login, err := loginEnv(rec.CLI, os.Stderr)
+	if err != nil {
+		return err
+	}
+	for k, v := range login {
+		extra[k] = v
 	}
 	env := mergeEnv(os.Environ(), extra)
 	runSetup(cfg, rec)

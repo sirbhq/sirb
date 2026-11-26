@@ -2,6 +2,8 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 
 	"github.com/sirbhq/sirb/internal/config"
@@ -60,7 +62,13 @@ func init() {
 		return writeJSON(cmd, st)
 	})
 	verb("stop <id>", 1, func(_ *cobra.Command, hp *helper.Helper, a []string) error { return hp.Stop(a[0]) })
-	verb("resume <id>", 1, func(_ *cobra.Command, hp *helper.Helper, a []string) error { return hp.Resume(a[0]) })
+	verb("resume <id>", 1, func(cmd *cobra.Command, hp *helper.Helper, a []string) error {
+		var req helper.ResumeReq
+		if err := json.NewDecoder(cmd.InOrStdin()).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		return hp.Resume(a[0], req.Login)
+	})
 	verb("rm <id>", 1, func(_ *cobra.Command, hp *helper.Helper, a []string) error { return hp.Rm(a[0]) })
 	verb("attach <id>", 1, func(_ *cobra.Command, hp *helper.Helper, a []string) error { return hp.Attach(a[0]) })
 	root.AddCommand(h)
