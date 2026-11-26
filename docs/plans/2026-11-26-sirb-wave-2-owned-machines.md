@@ -19,7 +19,7 @@
 - Provider Logins: keychain locally, env vars remotely. Never on remote disk, never in any process's arguments (local or remote), never shared (spec §7.5, §10).
 - Extra Files travel only when listed in `.sirb.toml` `[sync] extra_files` (spec §7.9, §10).
 - **Checkpoint**: every 5 minutes and on every `done`/`blocked`, a commit of the Worktree to the hidden ref `refs/sirb/checkpoints/<agent>`. It never moves the Result Branch. It is fetched to the Local Machine whenever the Machine is reachable (spec §7.7a).
-- A Machine that has not answered for **60 s** turns its non-stopped Agents `lost`. When it answers again they take their real State back. `r` on a `lost` Agent restarts it from its latest Checkpoint on a Machine chosen by Placement.
+- A Machine that has not answered for **60 s** turns its non-stopped Agents `lost`. When it answers again they take their real State back. `r` on a `lost` Agent restarts it from its latest Checkpoint on a Machine chosen by Placement, **with its CLI conversation**: the Agent picks up where it was, not from a fresh session.
 - Agent Profiles sync by default; MCP servers whose config has `env` or `headers` sync only when named in global config `[sync] mcp = [...]` (spec §7.7b).
 - Machine names: lowercase letters, digits, hyphens; `laptop` is reserved. Global config holds them (spec §7.9):
 
@@ -40,7 +40,7 @@
 4. **Quoting across ssh.** Task text, names and paths with spaces, quotes, `$` and `;` must arrive on the server unchanged and never run as shell. Test: Task 2 `TestRunKeepsArgsIntact`.
 5. **Diff, merge or rm of a remote Agent while its Machine is down.** `d` and `m` work from the last fetched Result Branch and say how old it is. `sirb rm` refuses unless `--force`, because the remote Worktree can't be checked. Test: Task 8 `TestDiffWhileUnreachable`.
 
-Out of scope (wave 3 or later): Cloud Machines and spend; resuming the *conversation* on another Machine (a `lost` restart continues from the Checkpoint's code with a fresh CLI session; ponytail note in Task 11); the launchd/systemd background server. `sirb watch` keeps owning SSH polling in wave 2. It already lives exactly as long as the local windows of remote Agents do.
+Out of scope (wave 3 or later): Cloud Machines and spend; the launchd/systemd background server. `sirb watch` keeps owning SSH polling in wave 2. It already lives exactly as long as the local windows of remote Agents do.
 
 ---
 
@@ -275,9 +275,13 @@ Out of scope (wave 3 or later): Cloud Machines and spend; resuming the *conversa
 - Produces:
   - `gitx.CheckpointRef(worktree, agent string) (sha string, changed bool, err error)`. It writes the Worktree's full state, untracked non-ignored files included, as a commit whose parent is `HEAD`. It uses a temporary index (`GIT_INDEX_FILE`), `add -A`, `write-tree` and `commit-tree`, then `update-ref refs/sirb/checkpoints/<agent>`. When the tree equals the ref's current tree it writes nothing (`changed == false`). It leaves the branch, the real index and the files untouched. It takes `lockWorktree`.
   - The Watcher (laptop and helper alike) checkpoints each non-plain, non-stopped Agent every 5 min and inside `transition` on `done`/`blocked`.
+  - Each Adapter gets `SaveSession(home, worktree string) (map[string][]byte, error)`: the CLI's conversation files for that Worktree, keyed by path relative to `home`. `adapter.ErrNoSession` when the CLI keeps none sirb can move.
+  - At each checkpoint the Watcher also writes `SaveSession`'s files as a commit on `refs/sirb/sessions/<agent>` (`gitx.SessionRef(worktree, agent string, files map[string][]byte) (changed bool, err error)`, same temp-index trick, tree = the files, parent = the previous session commit). Task 8's fetch brings `refs/sirb/sessions/*` along with checkpoints. `sirb rm` deletes both refs. Neither is ever pushed to the user's remotes (only `refs/heads/sirb/*` is).
 - Consumes: `lockWorktree`.
 
+- [ ] **Step 0: Confirm where each CLI keeps its conversation** on the installed version, as wave 1 did for hooks, and note it in each adapter's header comment (Claude: `~/.claude/projects/<cwd with / and . as ->/*.jsonl`; Codex: `~/.codex/sessions/**/rollout-*.jsonl` whose `session_meta` cwd is the Worktree; Gemini: `~/.gemini/tmp/<project hash>/chats/`; OpenCode: `opencode export` / `opencode import`). Any CLI that can't be found this way returns `ErrNoSession`.
 - [ ] **Step 1: Write the failing tests.**
+  - `TestSaveSession` (adapter, per CLI with a confirmed layout): files planted in a temp home for Worktree A are returned, files for Worktree B are not.
   - `TestCheckpointRefLeavesWorktreeAlone`: with a staged file, an unstaged edit and an untracked file, `CheckpointRef` produces a ref tree holding all three. `git status --porcelain` and `HEAD` are unchanged. A second call has `changed == false`.
   - `TestWatcherCheckpointsEveryFiveMinutes`: with a fake clock, no ref at t=0+, one at t=5m, and no new commit at t=10m when nothing changed.
 - [ ] **Step 2:** Run. Expected: FAIL.
@@ -313,24 +317,28 @@ Out of scope (wave 3 or later): Cloud Machines and spend; resuming the *conversa
 - [ ] **Step 4:** Run. Expected: PASS.
 - [ ] **Step 5:** Commit `feat: Placement across the laptop and Owned Machines`.
 
-### Task 11: Restart a `lost` Agent from its Checkpoint
+### Task 11: Restart a `lost` Agent from its Checkpoint, conversation included
 
 **Files:**
-- Modify: `internal/agent/manage.go`, `internal/cli/resume.go`, `internal/tui/sidebar.go` (`r` on `lost`)
-- Test: `internal/agent/manage_test.go`
+- Modify: `internal/agent/manage.go`, `internal/cli/resume.go`, `internal/tui/sidebar.go` (`r` on `lost`), `internal/adapter/*.go`, `internal/remote/helper.go` (`start` takes session files)
+- Test: `internal/agent/manage_test.go`, `internal/adapter/adapter_test.go`
 
 **Interfaces:**
 - Produces:
-  - `agent.Restart(c *tmux.Client, id string) error` for a `lost` record. It uses the local `refs/sirb/checkpoints/<agent>` (else the local Result Branch) as the start commit, and keeps `Base` for diff and merge. Placement picks the Machine, excluding the lost one. It starts the Agent there with Name, Branch and Base unchanged, the Worktree at the start commit, and the Task suffixed with `\n\n(Restarted from a Checkpoint: earlier work is already in this Worktree.)`. The old Machine's session is left alone; when that Machine answers again, the Follower sees the record now names another Machine and runs `helper rm` there.
+  - Each Adapter gets `RestoreSession(home, oldWorktree, newWorktree string, files map[string][]byte) error`. It writes the files where the CLI looks for `newWorktree`'s conversation (re-deriving any path or hash built from the Worktree) and replaces `oldWorktree` with `newWorktree` inside them (`bytes.ReplaceAll`), so the CLI's own resume finds it.
+  - `agent.Restart(c *tmux.Client, id string) error` for a `lost` record. It uses the local `refs/sirb/checkpoints/<agent>` (else the local Result Branch) as the start commit, and keeps `Base` for diff and merge. Placement picks the Machine, excluding the lost one. It reads `refs/sirb/sessions/<agent>`; when present, the helper's `start` gets the files and runs `RestoreSession` before launching, and the Agent starts with `Command(task, resume=true, …)`. With no session (or `ErrNoSession`) it falls back to a fresh session with the Task suffixed `\n\n(Restarted from a Checkpoint: earlier work is already in this Worktree.)` and prints `no saved conversation for <id>; restarted with its task only`. Name, Branch and Base stay unchanged; the Worktree is at the start commit. The old Machine's session is left alone; when that Machine answers again, the Follower sees the record names another Machine and runs `helper rm` there.
+  - The conversation is as fresh as the last checkpoint (≤ 5 min, or the last done/blocked): whatever the Agent said after that is lost along with the Machine.
   - `sirb resume <id>` on a `lost` Agent calls `Restart`, and `r` in the sidebar does the same.
-  - `// ponytail: code-only restart; carrying the CLI conversation (Claude/Codex session files) is a later task.`
 - Consumes: Tasks 7, 9, 10.
 
-- [ ] **Step 1: Write the failing test.** `TestRestartLostFromCheckpoint` covers a remote Agent with a fetched checkpoint ref, a record set to `lost` and a second fake Machine. After `Restart`, the record's Machine is the second one, its remote Worktree's `HEAD` tree equals the checkpoint tree, and its State is `working`.
+- [ ] **Step 1: Write the failing tests.**
+  - `TestRestoreSession` (adapter, per CLI): `SaveSession` from Worktree A in home 1, `RestoreSession` into Worktree B in home 2, then `SaveSession(home2, B)` returns the same files with A's path replaced by B's.
+  - `TestRestartLostKeepsConversation`: a remote Claude Agent (fake `claude` on the Machine's PATH that records argv) with a fetched checkpoint ref and a session ref, a record set to `lost` and a second fake Machine. After `Restart`: the record's Machine is the second one; its Worktree `HEAD` tree equals the checkpoint tree; the session file is under the second Machine's `~/.claude/projects/<encoded new Worktree>/` and holds the new path, not the old; argv contains `--continue`; State is `working`.
+  - `TestRestartLostWithoutSession`: same without a session ref → argv carries the Task with the suffix and the note is printed.
 - [ ] **Step 2:** Run. Expected: FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run. Expected: PASS.
-- [ ] **Step 5:** Commit `feat: restart lost Agents from their latest Checkpoint`.
+- [ ] **Step 5:** Commit `feat: restart lost Agents from their latest Checkpoint with their conversation`.
 
 ### Task 12: Extra Files over rsync
 
