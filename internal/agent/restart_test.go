@@ -3,8 +3,10 @@ package agent
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -275,7 +277,7 @@ func TestRestartClaimedOnce(t *testing.T) {
 	if err := errors.Join(a, b); !strings.Contains(err.Error(), "a restart of "+old.ID()+" is already running") {
 		t.Fatalf("err = %v", err)
 	}
-	if got := reload(t, old); got.Machine != "spare" || got.Restarting != 0 {
+	if got := reload(t, old); got.Machine != "spare" || got.Restarting != "" {
 		t.Fatalf("record = %+v", got)
 	}
 }
@@ -302,5 +304,41 @@ func TestResumeWarnKeepsStderrClean(t *testing.T) {
 	}
 	if !strings.Contains(note.String(), "placed on spare") || !strings.Contains(note.String(), "no saved conversation") {
 		t.Fatalf("note = %q", note.String())
+	}
+}
+
+// A claim held by a live process blocks a restart, however old.
+func TestRestartClaimLivePidBlocks(t *testing.T) {
+	newEnv(t)
+	r := Record{Workspace: "ws", Name: "a", CLI: "claude", Machine: "homebox", State: Lost,
+		Restarting: fmt.Sprintf("%d:1", os.Getpid()), UpdatedAt: time.Unix(1, 0)}
+	if err := Save(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestartWarn(nil, r.ID(), io.Discard); err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("err = %v", err)
+	}
+	if got := reload(t, r); got.Restarting != r.Restarting || got.State != Lost {
+		t.Fatalf("record = %+v", got)
+	}
+}
+
+// A claim whose process is gone lets a restart in.
+func TestRestartClaimDeadPidStale(t *testing.T) {
+	e, _ := restartEnv(t)
+	old := lostAgent(t, e, true)
+	dead := exec.Command("true")
+	if err := dead.Run(); err != nil {
+		t.Fatal(err)
+	}
+	claim := fmt.Sprintf("%d:1", dead.Process.Pid)
+	if err := Update(old.ID(), func(r *Record) { r.Restarting = claim }); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestartWarn(e.tm, old.ID(), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if got := reload(t, old); got.Machine != "spare" || got.Restarting != "" {
+		t.Fatalf("record = %+v", got)
 	}
 }

@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sirbhq/sirb/internal/adapter"
@@ -30,31 +33,46 @@ const RestartNote = "\n\n(Restarted from a Checkpoint: earlier work is already i
 // answers again; then the Follower removes it (Record.Abandoned).
 func Restart(c *tmux.Client, id string) error { return RestartWarn(c, id, os.Stderr) }
 
-// claimFor is how long a claimed restart keeps others out; a sirb that died
-// mid-restart blocks no longer than this.
-const claimFor = 10 * time.Minute
+// claimLive reports whether claim ("<pid>:<nonce>") is held by a live process.
+func claimLive(claim string) bool {
+	pid, err := strconv.Atoi(strings.SplitN(claim, ":", 2)[0])
+	return err == nil && pid > 0 && !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+}
 
 // RestartWarn is Restart, writing its notes to warn. The record is claimed
-// first (Record.Restarting), so of two restarts at once only one runs; any
-// failure puts the record back as it was, lost.
+// first (Record.Restarting, with this process's pid), so of two restarts at
+// once only one runs. Every later write of the record happens only while it
+// still holds that claim; any failure puts it back as it was, lost.
 func RestartWarn(c *tmux.Client, id string, warn io.Writer) (err error) {
+	token := fmt.Sprintf("%d:%d", os.Getpid(), rand.Int63())
 	var rec Record
 	if err := update(id, func(cur *Record) func() error {
 		if cur.State != Lost {
 			return func() error { return fmt.Errorf("%s is %s, not lost", id, cur.State) }
 		}
-		if time.Since(time.Unix(cur.Restarting, 0)) < claimFor {
+		if cur.Restarting != "" && claimLive(cur.Restarting) {
 			return func() error { return fmt.Errorf("a restart of %s is already running", id) }
 		}
 		rec = *cur
-		cur.Restarting = time.Now().Unix()
+		rec.Restarting = ""
+		cur.Restarting = token
 		return nil
 	}); err != nil {
 		return err
 	}
+	// own changes the record only while it still holds our claim.
+	own := func(fn func(*Record)) error {
+		return update(id, func(cur *Record) func() error {
+			if cur.Restarting != token {
+				return func() error { return fmt.Errorf("%s: another restart took over; this one is undone", id) }
+			}
+			fn(cur)
+			return nil
+		})
+	}
 	defer func() {
 		if err != nil {
-			err = errors.Join(err, Save(rec))
+			err = errors.Join(err, own(func(cur *Record) { *cur = rec }))
 		}
 	}()
 	start, err := startCommit(rec)
@@ -109,8 +127,12 @@ func RestartWarn(c *tmux.Client, id string, warn io.Writer) (err error) {
 		next.Task += RestartNote
 		fmt.Fprintf(warn, "no saved conversation for %s; restarted with its task only\n", id)
 	}
-	if err = Save(next); err == nil {
+	next.Restarting = token
+	if err = own(func(cur *Record) { *cur = next }); err == nil {
 		_, err = openWindow(c, next, sirb, env, nil)
+	}
+	if err == nil {
+		err = own(func(cur *Record) { cur.Restarting = "" })
 	}
 	if err != nil {
 		return errors.Join(err, undo())

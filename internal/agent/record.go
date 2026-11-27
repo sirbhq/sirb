@@ -69,9 +69,9 @@ type Record struct {
 	// Abandoned are Machines still holding a copy of this Agent from before
 	// it was restarted elsewhere; the Follower removes it once one answers.
 	Abandoned []string `json:"abandoned,omitempty"`
-	// Restarting is when (Unix seconds) a restart of this lost Agent began;
-	// another one is refused meanwhile.
-	Restarting int64     `json:"restarting,omitempty"`
+	// Restarting is the claim ("<pid>:<nonce>") of the sirb restarting this
+	// lost Agent; another restart is refused while that pid is alive.
+	Restarting string    `json:"restarting,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at"`
 }
