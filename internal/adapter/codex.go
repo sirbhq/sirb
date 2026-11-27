@@ -47,6 +47,7 @@ type codex struct{}
 
 func (codex) Name() string          { return "codex" }
 func (codex) Binary() string        { return "codex" }
+func (codex) Install() string       { return "npm install -g @openai/codex" }
 func (codex) HasHooks() bool        { return false }
 func (codex) CountsSubAgents() bool { return false }
 func (codex) CanPreApprove() bool   { return false }

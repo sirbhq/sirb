@@ -533,3 +533,18 @@ func TestTrustClaudeAlreadyTrustedDoesNotRewrite(t *testing.T) {
 		t.Fatal("file was rewritten")
 	}
 }
+
+func TestInstallCommands(t *testing.T) {
+	want := map[string]string{
+		"claude":   "curl -fsSL https://claude.ai/install.sh | bash",
+		"codex":    "npm install -g @openai/codex",
+		"gemini":   "npm install -g @google/gemini-cli",
+		"opencode": "curl -fsSL https://opencode.ai/install | bash",
+	}
+	for n, c := range want {
+		a, _ := Get(n)
+		if a.Install() != c {
+			t.Errorf("%s: %q", n, a.Install())
+		}
+	}
+}

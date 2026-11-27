@@ -49,6 +49,7 @@ type claude struct{}
 
 func (claude) Name() string          { return "claude" }
 func (claude) Binary() string        { return "claude" }
+func (claude) Install() string       { return "curl -fsSL https://claude.ai/install.sh | bash" }
 func (claude) HasHooks() bool        { return true }
 func (claude) CountsSubAgents() bool { return true }
 func (claude) CanPreApprove() bool   { return true }

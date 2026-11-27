@@ -57,8 +57,9 @@ import (
 
 type gemini struct{}
 
-func (gemini) Name() string   { return "gemini" }
-func (gemini) Binary() string { return "gemini" }
+func (gemini) Name() string    { return "gemini" }
+func (gemini) Binary() string  { return "gemini" }
+func (gemini) Install() string { return "npm install -g @google/gemini-cli" }
 
 // HasHooks is false: Gemini CLI 0.71 skips a system defaults file unless
 // root owns its folder, so the hooks Prepare writes never load. The screen

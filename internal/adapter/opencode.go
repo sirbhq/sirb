@@ -47,6 +47,7 @@ type opencode struct{}
 
 func (opencode) Name() string          { return "opencode" }
 func (opencode) Binary() string        { return "opencode" }
+func (opencode) Install() string       { return "curl -fsSL https://opencode.ai/install | bash" }
 func (opencode) HasHooks() bool        { return true }
 func (opencode) CountsSubAgents() bool { return true }
 func (opencode) CanPreApprove() bool   { return true }

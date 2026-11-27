@@ -16,6 +16,8 @@ import (
 type Adapter interface {
 	Name() string   // "claude", "codex", "gemini", "opencode"
 	Binary() string // executable looked up on PATH
+	// Install is the shell command that installs the CLI in user space.
+	Install() string
 	// Prepare writes files into dir (the Agent's .d dir) and returns extra
 	// env and args. root is the Workspace's repo and worktree the Agent's
 	// Worktree, which Prepare marks as trusted so the CLI never stops at a

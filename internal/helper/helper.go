@@ -85,9 +85,7 @@ func (h *Helper) Start(req StartReq) (agent.Record, error) {
 	if err != nil {
 		return agent.Record{}, err
 	}
-	if _, err := exec.LookPath(ad.Binary()); err != nil {
-		return agent.Record{}, fmt.Errorf("%s is not installed or not on PATH", ad.Binary())
-	}
+	// A missing CLI is fine here: Exec installs it in the pane.
 	if _, err := agent.Load(id); err == nil {
 		return agent.Record{}, fmt.Errorf("%s already exists", id)
 	}

@@ -391,3 +391,27 @@ func TestStartWarnsWhenFull(t *testing.T) {
 		t.Fatalf("notes = %q", notes)
 	}
 }
+
+func TestHelperInstallsMissingCLI(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("SIRB_HELPER", "1")
+	t.Setenv("SIRB_TEST_INSTALL", "echo installing-fake; mkdir -p $HOME/.local/bin; printf '#!/bin/sh\\necho fake claude working\\nsleep 60\\n' > $HOME/.local/bin/claude; chmod +x $HOME/.local/bin/claude")
+	e := newEnv(t)
+	// A PATH with no claude on it: just the tools the pane needs.
+	bin := filepath.Join(tmp, "nobin")
+	os.MkdirAll(bin, 0o755)
+	for _, n := range []string{"tmux", "git", "sh", "mkdir", "printf", "chmod", "echo", "sleep", "cat", "env"} {
+		if p, err := exec.LookPath(n); err == nil {
+			os.Symlink(p, filepath.Join(bin, n))
+		}
+	}
+	t.Setenv("PATH", bin)
+	r, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "x", Tmux: e.tm, SirbPath: sirbBin, On: "laptop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := e.waitCapture(t, r, "fake claude working")
+	if !strings.Contains(out, "installing-fake") {
+		t.Fatalf("install output not in the pane:\n%s", out)
+	}
+}

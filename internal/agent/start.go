@@ -236,7 +236,7 @@ func start(o StartOpts) (rec Record, err error) {
 		if ad, err = adapter.Get(o.CLI); err != nil {
 			return Record{}, err
 		}
-		if _, err := exec.LookPath(ad.Binary()); err != nil && !onMachine {
+		if _, err := exec.LookPath(ad.Binary()); err != nil && !onMachine && !OnHelper() {
 			return Record{}, fmt.Errorf("%s is not installed or not on PATH", ad.Binary())
 		}
 	}
@@ -592,7 +592,12 @@ func Exec(id string) error {
 	runSetup(cfg, rec)
 
 	argv := ad.Command(rec.Task, os.Getenv("SIRB_RESUME") == "1", pargs)
-	bin, err := exec.LookPath(argv[0])
+	bin, err := findBinary(argv[0])
+	if err != nil && OnHelper() {
+		// After the login handoff, so a slow install can't use up its
+		// timeout; run with the plain env, never the Provider Login.
+		bin, err = installCLI(ad, rec)
+	}
 	if err != nil {
 		return fmt.Errorf("%s is not installed or not on PATH", argv[0])
 	}
@@ -646,4 +651,44 @@ func ExecShell(id string) error {
 		return err
 	}
 	return syscall.Exec(bin, []string{bin, "-l"}, os.Environ())
+}
+
+// findBinary looks name up in PATH, then where the CLIs' user-space
+// installers put it.
+func findBinary(name string) (string, error) {
+	if p, err := exec.LookPath(name); err == nil {
+		return p, nil
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		for _, d := range []string{".local/bin", ".opencode/bin"} {
+			p := filepath.Join(home, d, name)
+			if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
+				return p, nil
+			}
+		}
+	}
+	return "", exec.ErrNotFound
+}
+
+// installCLI installs ad's CLI in the pane, visibly. SIRB_TEST_INSTALL
+// replaces the command in tests. On failure it prints the fix and exits 1.
+func installCLI(ad adapter.Adapter, rec Record) (string, error) {
+	cmd := ad.Install()
+	if t := os.Getenv("SIRB_TEST_INSTALL"); t != "" {
+		cmd = t
+	}
+	fmt.Printf("%s is not installed; installing: %s\n", ad.Binary(), cmd)
+	c := exec.Command("sh", "-c", cmd)
+	c.Stdout, c.Stderr, c.Stdin = os.Stdout, os.Stderr, os.Stdin
+	err := c.Run()
+	if err == nil {
+		var bin string
+		if bin, err = findBinary(ad.Binary()); err == nil {
+			return bin, nil
+		}
+	}
+	host, _ := os.Hostname()
+	fmt.Printf("could not install %s; install it on %s and run: sirb resume %s\n", ad.Binary(), host, rec.ID())
+	os.Exit(1)
+	return "", err
 }
