@@ -348,28 +348,40 @@ func resumeRemote(rec Record) error {
 	return helperRun(rec, in, "resume")
 }
 
-// removeRemote fetches rec's results, has the Helper remove it and its base,
-// Checkpoint and session refs, then drops the local window, record and
-// fetched Checkpoint refs. The local Result Branch stays unless deleteBranch.
-// The remote Worktree path is never touched here: the laptop may have its own
-// file there. An unreachable Machine is refused unless force: its Worktree
-// can't be checked.
+// removeRemote has the Helper stop rec (which commits its Worktree there),
+// fetches its results, checks the merge, then has the Helper remove it and
+// its base, Checkpoint and session refs, and drops the local window, record
+// and fetched Checkpoint refs. The local Result Branch stays unless
+// deleteBranch. The remote Worktree path is never touched here: the laptop
+// may have its own file there. An unreachable Machine is refused unless
+// force: its Worktree can't be checked; with force, `helper rm` is still
+// tried, its error ignored.
 func removeRemote(c *tmux.Client, rec Record, deleteBranch, force bool, warn io.Writer) error {
-	if err := FetchRemote(rec); err != nil {
+	err := helperRun(rec, nil, "stop")
+	if err == nil {
+		err = FetchRemote(rec)
+	}
+	reached := err == nil
+	if !reached {
 		if !force {
 			return fmt.Errorf("%s is unreachable, so %s's work can't be checked; pass --force to remove it anyway: %w", rec.Machine, rec.Name, err)
 		}
 		fmt.Fprintf(warn, "%s is unreachable; its Agent may still be running there\n", rec.Machine)
-	} else {
-		if deleteBranch && !force {
-			if err := CheckMerged(rec); err != nil {
-				return err
-			}
-		}
-		if err := helperRun(rec, nil, "rm"); err != nil {
+	} else if deleteBranch && !force {
+		if err := CheckMerged(rec); err != nil {
 			return err
 		}
-		if rc, err := conn(rec); err == nil {
+	}
+	if rc, err := conn(rec); err == nil {
+		var d time.Duration // no limit when reachable: a big Worktree takes a while
+		if !reached {
+			d = pollTimeout
+		}
+		if _, err := rc.RunTimeout(d, nil, remote.HelperPath, "helper", "rm", rec.ID()); err != nil {
+			if reached {
+				return err
+			}
+		} else {
 			refs := "delete refs/sirb/base/" + rec.Name + "\n" + gitx.DeleteRefsInput(rec.Name)
 			rc.Run(strings.NewReader(refs), "git", "--git-dir", remote.RepoPath(rec.Workspace), "update-ref", "--stdin")
 		}

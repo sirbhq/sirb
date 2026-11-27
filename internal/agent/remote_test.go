@@ -270,3 +270,25 @@ func TestMCPToSendTreatsOddConfigsAsSecret(t *testing.T) {
 		t.Fatalf("sent %v", got)
 	}
 }
+
+// rm of a running remote Agent keeps its uncommitted work: the Helper stops
+// (and commits) it before the fetch, and only then removes it.
+func TestRemoveRunningRemoteKeepsWork(t *testing.T) {
+	e := newEnv(t)
+	onMachine(t, sirbBin)
+	r, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "fix it", On: "homebox", Tmux: e.tm, SirbPath: sirbBin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.waitCapture(t, r, "fake claude working")
+	writeFile(t, filepath.Join(r.Worktree, "late.txt"), "last work\n", 0o644)
+	if err := Remove(e.tm, r.ID(), false, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := sh(t, e.root, "git", "show", r.Branch+":late.txt"); got != "last work" {
+		t.Fatalf("late.txt on the laptop = %q", got)
+	}
+	if out, _ := runHelper(t, "helper", "status"); strings.Contains(out, r.ID()) {
+		t.Fatalf("remote copy survived: %s", out)
+	}
+}
