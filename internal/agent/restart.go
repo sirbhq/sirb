@@ -28,16 +28,35 @@ const RestartNote = "\n\n(Restarted from a Checkpoint: earlier work is already i
 // one it can restore, else starting fresh on its Task plus RestartNote.
 // Name, Branch and Base stay. The old copy is left alone until its Machine
 // answers again; then the Follower removes it (Record.Abandoned).
-func Restart(c *tmux.Client, id string) error { return restart(c, id, os.Stderr) }
+func Restart(c *tmux.Client, id string) error { return RestartWarn(c, id, os.Stderr) }
 
-func restart(c *tmux.Client, id string, warn io.Writer) error {
-	rec, err := Load(id)
-	if err != nil {
+// claimFor is how long a claimed restart keeps others out; a sirb that died
+// mid-restart blocks no longer than this.
+const claimFor = 10 * time.Minute
+
+// RestartWarn is Restart, writing its notes to warn. The record is claimed
+// first (Record.Restarting), so of two restarts at once only one runs; any
+// failure puts the record back as it was, lost.
+func RestartWarn(c *tmux.Client, id string, warn io.Writer) (err error) {
+	var rec Record
+	if err := update(id, func(cur *Record) func() error {
+		if cur.State != Lost {
+			return func() error { return fmt.Errorf("%s is %s, not lost", id, cur.State) }
+		}
+		if time.Since(time.Unix(cur.Restarting, 0)) < claimFor {
+			return func() error { return fmt.Errorf("a restart of %s is already running", id) }
+		}
+		rec = *cur
+		cur.Restarting = time.Now().Unix()
+		return nil
+	}); err != nil {
 		return err
 	}
-	if rec.State != Lost {
-		return fmt.Errorf("%s is %s, not lost", id, rec.State)
-	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, Save(rec))
+		}
+	}()
 	start, err := startCommit(rec)
 	if err != nil {
 		return err
@@ -79,7 +98,7 @@ func restart(c *tmux.Client, id string, warn io.Writer) error {
 	} else {
 		var m config.Machine
 		if m, err = machineFor(on); err == nil {
-			next.Worktree, resumed, undo, err = restartRemote(m, next, task, start, rec.Worktree, files)
+			next.Worktree, resumed, undo, err = restartRemote(m, next, task, start, rec.Worktree, files, warn)
 		}
 	}
 	if err != nil {
@@ -94,7 +113,7 @@ func restart(c *tmux.Client, id string, warn io.Writer) error {
 		_, err = openWindow(c, next, sirb, env, nil)
 	}
 	if err != nil {
-		return errors.Join(err, Save(rec), undo())
+		return errors.Join(err, undo())
 	}
 	if rec.PaneID != "" {
 		if panes, err := c.Panes(); err == nil && panes[rec.PaneID].Agent == id {
@@ -190,7 +209,7 @@ func restartLocal(rec Record, start, old string, files map[string][]byte) (resum
 // restartRemote has m's Helper start rec at start, restoring files when
 // there are any. resumed is false when it couldn't: then the Helper adds
 // RestartNote to the Task itself. undo runs `helper rm` there.
-func restartRemote(m config.Machine, rec Record, task, start, old string, files map[string][]byte) (worktree string, resumed bool, undo func() error, err error) {
+func restartRemote(m config.Machine, rec Record, task, start, old string, files map[string][]byte, warn io.Writer) (worktree string, resumed bool, undo func() error, err error) {
 	c := remote.Dial(m)
 	if err := remote.PushBase(c, rec.Root, rec.Workspace, rec.Name, start); err != nil {
 		return "", false, nil, err
@@ -201,7 +220,7 @@ func restartRemote(m config.Machine, rec Record, task, start, old string, files 
 	if err := syncProfile(c, rec.CLI); err != nil {
 		return "", false, nil, err
 	}
-	login, err := loginEnv(rec.CLI, os.Stderr)
+	login, err := loginEnv(rec.CLI, warn)
 	if err != nil {
 		return "", false, nil, err
 	}

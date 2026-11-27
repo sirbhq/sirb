@@ -3,6 +3,7 @@ package dash
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/rand"
 	"os"
 	"os/exec"
@@ -498,7 +499,7 @@ func TestResumeRefusesRunningAgent(t *testing.T) {
 	if err := Show(e.tm, a.ID()); err != nil {
 		t.Fatal(err)
 	}
-	err := Resume(e.tm, a.ID())
+	err := Resume(e.tm, a.ID(), io.Discard)
 	if err == nil || err.Error() != a.ID()+" is working, not stopped" {
 		t.Fatalf("err = %v", err)
 	}

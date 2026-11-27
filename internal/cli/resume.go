@@ -20,7 +20,7 @@ func init() {
 			if err != nil {
 				return err
 			}
-			if err := dash.Resume(tm, rec.ID()); err != nil {
+			if err := dash.Resume(tm, rec.ID(), cmd.ErrOrStderr()); err != nil {
 				return err
 			}
 			now, err := agent.Load(rec.ID())

@@ -152,9 +152,12 @@ func waitExit(pids []int, timeout time.Duration) {
 // continues its last session (SIRB_RESUME=1). A shell tab gets a new shell,
 // idle. A lost Agent is restarted elsewhere instead (Restart). The old pane, if it is still
 // there and dead, is closed.
-func Resume(c *tmux.Client, id string) error {
+func Resume(c *tmux.Client, id string) error { return ResumeWarn(c, id, os.Stderr) }
+
+// ResumeWarn is Resume, writing notes (a restart's) to warn.
+func ResumeWarn(c *tmux.Client, id string, warn io.Writer) error {
 	if rec, err := Load(id); err == nil && rec.State == Lost {
-		return Restart(c, id)
+		return RestartWarn(c, id, warn)
 	}
 	return ResumeWith(c, id, nil)
 }

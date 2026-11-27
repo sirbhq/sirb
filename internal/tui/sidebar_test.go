@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,7 +108,7 @@ func TestSidebarKeys(t *testing.T) {
 		return func(id string) error { calls = append(calls, what+" "+id); return nil }
 	}
 	m := loaded(t, Actions{
-		Show: rec("show"), Stop: rec("stop"), Resume: rec("resume"), Select: rec("select"), Title: rec("title"),
+		Show: rec("show"), Stop: rec("stop"), Resume: func(id string, _ io.Writer) error { return rec("resume")(id) }, Select: rec("select"), Title: rec("title"),
 		New:   func() error { calls = append(calls, "new"); return nil },
 		Shell: func() error { calls = append(calls, "shell"); return nil },
 	})
@@ -266,5 +267,31 @@ func TestSidebarScrolls(t *testing.T) {
 		if y < 0 || m.rowAt(y) != i {
 			t.Fatalf("cursor %d: drawn at %d, rowAt = %d\n%s", i, y, m.rowAt(y), strings.Join(lines, "\n"))
 		}
+	}
+}
+
+// r on a lost Agent: the restart's notes go to the status line, never to
+// stderr under the TUI.
+func TestSidebarResumeNote(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := os.Stderr
+	os.Stderr = w
+	t.Cleanup(func() { os.Stderr = stderr })
+	m := loaded(t, Actions{Resume: func(id string, warn io.Writer) error {
+		fmt.Fprintln(warn, "no saved conversation for "+id+"; restarted with its task only")
+		return nil
+	}})
+	m, cmd := step(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	m, _ = step(t, m, cmd())
+	os.Stderr = stderr
+	w.Close()
+	if leaked, _ := io.ReadAll(r); len(leaked) != 0 {
+		t.Fatalf("stderr got %q", leaked)
+	}
+	if v := m.View(); !strings.Contains(v, "no saved conversation") {
+		t.Fatalf("view:\n%s", v)
 	}
 }

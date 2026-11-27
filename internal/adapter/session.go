@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -166,6 +167,10 @@ func (gemini) RestoreSession(home, old, new string, files map[string][]byte) err
 	if from == "" {
 		return ErrNoSession
 	}
+	// Before projects.json is touched: one project dir, nothing else.
+	if err := checkKeys(files, ".gemini/tmp/"+from+"/"); err != nil {
+		return err
+	}
 	pjPath := filepath.Join(home, ".gemini", "projects.json")
 	pj := map[string]any{}
 	if b, err := os.ReadFile(pjPath); err == nil {
@@ -210,20 +215,28 @@ func (opencode) RestoreSession(home, old, new string, files map[string][]byte) e
 	return ErrNoSession
 }
 
-// restoreFiles writes files under home, a key starting with from moved to
-// start with to, each content with repl's old/new pairs replaced. It refuses
-// every key that is absolute or has a ".." before writing any.
-func restoreFiles(home string, files map[string][]byte, from, to string, repl ...string) error {
+// checkKeys refuses any key that is not a clean relative path under from,
+// the CLI's own session dir: a session ref the Agent can rewrite must never
+// plant a .bashrc or .ssh/authorized_keys.
+func checkKeys(files map[string][]byte, from string) error {
 	for k := range files {
-		if filepath.IsAbs(k) || slices.Contains(strings.Split(filepath.ToSlash(k), "/"), "..") {
-			return fmt.Errorf("session file %q is not a plain path inside home", k)
+		if path.IsAbs(k) || path.Clean(k) != k || slices.Contains(strings.Split(k, "/"), "..") || !strings.HasPrefix(k, from) {
+			return fmt.Errorf("session file %q is not inside %s", k, from)
 		}
+	}
+	return nil
+}
+
+// restoreFiles writes files under home, each key's prefix from replaced by
+// to, each content with repl's old/new pairs replaced. Unless every key
+// passes checkKeys it writes nothing.
+func restoreFiles(home string, files map[string][]byte, from, to string, repl ...string) error {
+	if err := checkKeys(files, from); err != nil {
+		return err
 	}
 	r := strings.NewReplacer(repl...)
 	for k, b := range files {
-		if rest, ok := strings.CutPrefix(k, from); ok {
-			k = to + rest
-		}
+		k = to + strings.TrimPrefix(k, from)
 		p := filepath.Join(home, filepath.FromSlash(k))
 		if _, err := writeFile(filepath.Dir(p), filepath.Base(p), []byte(r.Replace(string(b)))); err != nil {
 			return err

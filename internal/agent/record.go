@@ -68,9 +68,12 @@ type Record struct {
 	SubAgents int    `json:"sub_agents"`
 	// Abandoned are Machines still holding a copy of this Agent from before
 	// it was restarted elsewhere; the Follower removes it once one answers.
-	Abandoned []string  `json:"abandoned,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Abandoned []string `json:"abandoned,omitempty"`
+	// Restarting is when (Unix seconds) a restart of this lost Agent began;
+	// another one is refused meanwhile.
+	Restarting int64     `json:"restarting,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 // ID is the Agent's "<workspace>/<name>".

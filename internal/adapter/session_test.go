@@ -142,10 +142,21 @@ func TestRestoreSession(t *testing.T) {
 			t.Fatalf("%s: err = %v", cli, err)
 		}
 	}
-	for _, bad := range []string{"/etc/passwd", "../x", ".claude/projects/../../x"} {
-		ad, _ := Get("claude")
-		if err := ad.RestoreSession(t.TempDir(), a, b, map[string][]byte{bad: nil}); err == nil {
-			t.Fatalf("key %q accepted", bad)
+	// Only the CLI's own session dir: a rewritten session ref must not plant
+	// files elsewhere in home. Nothing at all is written then.
+	ok := map[string]string{"claude": ".claude/projects/-home-me--sirb-w-ws-a/s1.jsonl", "gemini": ".gemini/tmp/a/chats/s.json"}
+	for cli, good := range ok {
+		for _, bad := range []string{".bashrc", ".ssh/authorized_keys", "/etc/passwd", "../x",
+			".claude/projects/-home-me--sirb-w-ws-a/../../../.bashrc", ".claude/projects/-other/s.jsonl",
+			".gemini/tmp/b/chats/s.json", ".gemini/tmp/a/./x", ".gemini/projects.json"} {
+			home := t.TempDir()
+			ad, _ := Get(cli)
+			if err := ad.RestoreSession(home, a, b, map[string][]byte{good: []byte("{}"), bad: []byte("x")}); err == nil {
+				t.Fatalf("%s: key %q accepted", cli, bad)
+			}
+			if ents, _ := os.ReadDir(home); len(ents) != 0 {
+				t.Fatalf("%s: key %q: wrote %v", cli, bad, ents)
+			}
 		}
 	}
 }

@@ -3,8 +3,10 @@ package agent
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +21,7 @@ import (
 // addSpare adds a second Owned Machine, spare, behind its own fake ssh and
 // home; SIRB_SSH then dispatches on the target to homebox's or spare's.
 // It returns spare's home.
-func addSpare(t *testing.T) string {
+func addSpare(t *testing.T, helper string) string {
 	t.Helper()
 	homebox := os.Getenv("SIRB_SSH")
 	home := testenv.FakeSSH(t)
@@ -27,7 +29,7 @@ func addSpare(t *testing.T) string {
 	if err := config.AddMachine(m); err != nil {
 		t.Fatal(err)
 	}
-	if err := remote.InstallHelper(remote.Dial(m), remote.Info{}, "test", sirbBin); err != nil {
+	if err := remote.InstallHelper(remote.Dial(m), remote.Info{}, "test", helper); err != nil {
 		t.Fatal(err)
 	}
 	disp := filepath.Join(t.TempDir(), "ssh")
@@ -39,9 +41,11 @@ func addSpare(t *testing.T) string {
 // lostAgent starts a claude Agent on homebox, leaves wip.txt uncommitted in
 // its remote Worktree, checkpoints it there (with session, also a saved
 // conversation naming that Worktree), fetches both and marks it lost.
-func lostAgent(t *testing.T, e *env, session bool) Record {
+func lostAgent(t *testing.T, e *env, session bool) Record { return lostCLI(t, e, "claude", session) }
+
+func lostCLI(t *testing.T, e *env, cli string, session bool) Record {
 	t.Helper()
-	r, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "fix it", On: "homebox", Tmux: e.tm, SirbPath: sirbBin})
+	r, err := Start(StartOpts{Dir: e.root, CLI: cli, Task: "fix it", On: "homebox", Tmux: e.tm, SirbPath: sirbBin})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +54,11 @@ func lostAgent(t *testing.T, e *env, session bool) Record {
 		t.Fatal(err)
 	}
 	if session {
-		files := map[string][]byte{claudeKey(r.Worktree): []byte(`{"cwd":"` + r.Worktree + `"}` + "\n")}
+		key := claudeKey(r.Worktree)
+		if cli == "codex" {
+			key = ".codex/sessions/2026/11/26/rollout-2026-11-26T10-00-00-x.jsonl"
+		}
+		files := map[string][]byte{key: []byte(`{"cwd":"` + r.Worktree + `"}` + "\n")}
 		if _, err := gitx.SessionRef(r.Worktree, r.Name, files); err != nil {
 			t.Fatal(err)
 		}
@@ -97,17 +105,22 @@ func argvOn(t *testing.T, home string) string {
 	return ""
 }
 
-// argvClaude makes the fake claude record its argv in $HOME/argv.
+// argvClaude makes the fake claude (and a fake codex) record argv in $HOME/argv.
 func argvClaude(t *testing.T) {
-	writeFile(t, mustLook(t, "claude"), "#!/bin/sh\necho \"$*\" > \"$HOME/argv\"\necho fake claude working\nsleep 60\n", 0o755)
+	fake := "#!/bin/sh\necho \"$*\" > \"$HOME/argv\"\necho fake claude working\nsleep 60\n"
+	writeFile(t, mustLook(t, "claude"), fake, 0o755)
+	writeFile(t, filepath.Join(filepath.Dir(mustLook(t, "claude")), "codex"), fake, 0o755)
 }
 
-func restartEnv(t *testing.T) (*env, string) {
+func restartEnv(t *testing.T) (*env, string) { return restartEnvWith(t, sirbBin) }
+
+// restartEnvWith is restartEnv with helper as spare's Machine Helper.
+func restartEnvWith(t *testing.T, helper string) (*env, string) {
 	t.Helper()
 	e := newEnv(t)
 	onMachine(t, sirbBin)
 	argvClaude(t)
-	spare := addSpare(t)
+	spare := addSpare(t, helper)
 	placeOnSpare(t)
 	return e, spare
 }
@@ -120,7 +133,7 @@ func TestRestartLostKeepsConversation(t *testing.T) {
 	e, spare := restartEnv(t)
 	old := lostAgent(t, e, true)
 	var note bytes.Buffer
-	if err := restart(e.tm, old.ID(), &note); err != nil {
+	if err := RestartWarn(e.tm, old.ID(), &note); err != nil {
 		t.Fatal(err)
 	}
 	got := reload(t, old)
@@ -156,7 +169,7 @@ func TestRestartLostWithoutSession(t *testing.T) {
 	e, spare := restartEnv(t)
 	old := lostAgent(t, e, false)
 	var note bytes.Buffer
-	if err := restart(e.tm, old.ID(), &note); err != nil {
+	if err := RestartWarn(e.tm, old.ID(), &note); err != nil {
 		t.Fatal(err)
 	}
 	argv := argvOn(t, spare)
@@ -208,5 +221,86 @@ func TestRestartRequiresLost(t *testing.T) {
 	}
 	if err := Restart(nil, r.ID()); err == nil || !strings.Contains(err.Error(), "not lost") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// Codex can't restore a conversation (ErrNoSession on the Helper): it
+// restarts on its Task plus the note, without `resume --last`.
+func TestRestartCodexFallsBackToTask(t *testing.T) {
+	e, spare := restartEnv(t)
+	old := lostCLI(t, e, "codex", true)
+	var note bytes.Buffer
+	if err := RestartWarn(e.tm, old.ID(), &note); err != nil {
+		t.Fatal(err)
+	}
+	argv := argvOn(t, spare)
+	if !strings.Contains(argv, "fix it\n\n(Restarted from a Checkpoint") || strings.Contains(argv, "resume") {
+		t.Fatalf("argv = %q", argv)
+	}
+	if !strings.Contains(note.String(), "no saved conversation for "+old.ID()) {
+		t.Fatalf("note = %q", note.String())
+	}
+	if got := reload(t, old); got.Machine != "spare" || !strings.HasSuffix(got.Task, RestartNote) {
+		t.Fatalf("record = %+v", got)
+	}
+}
+
+// A helper start that fails on the new Machine leaves the record lost and
+// exactly as it was.
+func TestRestartFailureLeavesRecordLost(t *testing.T) {
+	fake := filepath.Join(t.TempDir(), "sirb")
+	writeFile(t, fake, "#!/bin/sh\necho start failed >&2\nexit 1\n", 0o755)
+	e, _ := restartEnvWith(t, fake)
+	old := lostAgent(t, e, true)
+	if err := RestartWarn(e.tm, old.ID(), io.Discard); err == nil || !strings.Contains(err.Error(), "start failed") {
+		t.Fatalf("err = %v", err)
+	}
+	if got := reload(t, old); !reflect.DeepEqual(got, old) {
+		t.Fatalf("record\n%+v\nwant\n%+v", got, old)
+	}
+}
+
+// Of two restarts at once exactly one runs; the other is told one is.
+func TestRestartClaimedOnce(t *testing.T) {
+	e, _ := restartEnv(t)
+	old := lostAgent(t, e, true)
+	errs := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() { errs <- RestartWarn(e.tm, old.ID(), io.Discard) }()
+	}
+	a, b := <-errs, <-errs
+	if (a == nil) == (b == nil) {
+		t.Fatalf("errs = %v, %v", a, b)
+	}
+	if err := errors.Join(a, b); !strings.Contains(err.Error(), "a restart of "+old.ID()+" is already running") {
+		t.Fatalf("err = %v", err)
+	}
+	if got := reload(t, old); got.Machine != "spare" || got.Restarting != 0 {
+		t.Fatalf("record = %+v", got)
+	}
+}
+
+// Resume of a lost Agent writes its notes to warn, nothing to stderr.
+func TestResumeWarnKeepsStderrClean(t *testing.T) {
+	e, _ := restartEnv(t)
+	old := lostAgent(t, e, false)
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := os.Stderr
+	os.Stderr = w
+	var note bytes.Buffer
+	err = ResumeWarn(e.tm, old.ID(), &note)
+	os.Stderr = stderr
+	w.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leaked, _ := io.ReadAll(r); len(leaked) != 0 {
+		t.Fatalf("stderr got %q", leaked)
+	}
+	if !strings.Contains(note.String(), "placed on spare") || !strings.Contains(note.String(), "no saved conversation") {
+		t.Fatalf("note = %q", note.String())
 	}
 }

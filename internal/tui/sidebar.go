@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"strings"
 	"time"
@@ -20,12 +21,12 @@ type Actions struct {
 	Machine func() (usage.MachineStatus, error)
 	// Usage measures r: CPU, memory and tokens of its running processes.
 	Usage  func(r agent.Record) agent.Row
-	Show   func(id string) error // enter
-	Stop   func(id string) error // x
-	Resume func(id string) error // r
-	New    func() error          // n
-	Shell  func() error          // c: open a shell tab
-	Title  func(id string) error // t: name the highlighted Agent or tab
+	Show   func(id string) error                 // enter
+	Stop   func(id string) error                 // x
+	Resume func(id string, warn io.Writer) error // r; notes to warn show in the status line
+	New    func() error                          // n
+	Shell  func() error                          // c: open a shell tab
+	Title  func(id string) error                 // t: name the highlighted Agent or tab
 	// Menu is a right click at pane cell x, y: on a row (id, now selected),
 	// or on no row (id "").
 	Menu   func(id string, x, y int) error
@@ -45,6 +46,7 @@ type Sidebar struct {
 	width  int
 	height int // 0 until the first WindowSizeMsg: draw everything
 	err    string
+	note   string // the last action's note, e.g. where a lost Agent restarted
 }
 
 type (
@@ -56,7 +58,10 @@ type (
 		machErr error
 		err     error
 	}
-	doneMsg struct{ err error }
+	doneMsg struct {
+		err  error
+		note string
+	}
 )
 
 // NewSidebar returns a sidebar using a for everything it reads and does.
@@ -103,7 +108,7 @@ func (m Sidebar) do(fn func(string) error) tea.Cmd {
 	if fn == nil || id == "" {
 		return nil
 	}
-	return func() tea.Msg { return doneMsg{fn(id)} }
+	return func() tea.Msg { return doneMsg{err: fn(id)} }
 }
 
 func (m Sidebar) moved() tea.Cmd { return m.do(m.act.Select) }
@@ -134,7 +139,7 @@ func (m Sidebar) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.moved()
 		}
 	case doneMsg:
-		m.err = ""
+		m.err, m.note = "", strings.TrimSpace(msg.note)
 		if msg.err != nil {
 			m.err = msg.err.Error()
 		}
@@ -159,12 +164,20 @@ func (m Sidebar) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "x":
 			return m, m.do(m.act.Stop)
 		case "r":
-			return m, m.do(m.act.Resume)
+			fn, id := m.act.Resume, m.selected()
+			if fn == nil || id == "" {
+				return m, nil
+			}
+			return m, func() tea.Msg {
+				var b strings.Builder
+				err := fn(id, &b)
+				return doneMsg{err, b.String()}
+			}
 		case "t":
 			return m, m.do(m.act.Title)
 		case "q":
 			if m.act.Quit != nil {
-				return m, func() tea.Msg { return doneMsg{m.act.Quit()} }
+				return m, func() tea.Msg { return doneMsg{err: m.act.Quit()} }
 			}
 		case "n", "c":
 			fn := m.act.New
@@ -172,7 +185,7 @@ func (m Sidebar) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				fn = m.act.Shell
 			}
 			if fn != nil {
-				return m, func() tea.Msg { return doneMsg{fn()} }
+				return m, func() tea.Msg { return doneMsg{err: fn()} }
 			}
 		}
 	}
@@ -190,7 +203,7 @@ func (m Sidebar) click(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	right := msg.Button == tea.MouseButtonRight
 	if k < 0 {
 		if menu := m.act.Menu; right && menu != nil {
-			return m, func() tea.Msg { return doneMsg{menu("", msg.X, msg.Y)} }
+			return m, func() tea.Msg { return doneMsg{err: menu("", msg.X, msg.Y)} }
 		}
 		return m, nil
 	}
@@ -201,14 +214,14 @@ func (m Sidebar) click(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		// Select first: the menu's commands work on the selection.
 		if moved && sel != nil {
 			if err := sel(id); err != nil {
-				return doneMsg{err}
+				return doneMsg{err: err}
 			}
 		}
 		switch {
 		case right && menu != nil:
-			return doneMsg{menu(id, msg.X, msg.Y)}
+			return doneMsg{err: menu(id, msg.X, msg.Y)}
 		case !right && show != nil:
-			return doneMsg{show(id)}
+			return doneMsg{err: show(id)}
 		}
 		return nil
 	}
@@ -399,6 +412,11 @@ func (m Sidebar) render() ([]string, int) {
 	}
 	b = append(b, m.line(fmt.Sprintf("%d %s", running, agents), ""))
 	b = append(b, "", m.line(styleDim.Render("c shell · n agent · q quit"), ""))
+	if m.note != "" {
+		for _, l := range strings.Split(ansi.Wrap(m.note, m.width-2, " "), "\n") {
+			b = append(b, m.line(styleDim.Render(l), ""))
+		}
+	}
 	if m.err != "" {
 		b = append(b, "", m.line(styleError.Render(ansi.Truncate(m.err, m.width-2, "…")), ""))
 	}
