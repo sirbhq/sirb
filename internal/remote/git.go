@@ -37,12 +37,9 @@ func PushBase(c Conn, root, ws, agent, base string) error {
 // FetchResults fetches the Result Branch, Checkpoint and saved-session refs.
 // Only the Result Branch is required.
 func FetchResults(c Conn, root, ws, agent string) (time.Time, error) {
-	url := c.Target + ":" + RepoPath(ws)
-	for i, r := range []string{"refs/heads/sirb/" + agent, "refs/sirb/checkpoints/" + agent, "refs/sirb/sessions/" + agent} {
-		_, err := c.git(root, "fetch", "-q", url, "+"+r+":"+r)
-		if err != nil && (i == 0 || !strings.Contains(err.Error(), "couldn't find remote ref")) {
-			return time.Time{}, err
-		}
+	refs := results(agent)
+	if err := c.fetch(root, ws, refs, refs); err != nil {
+		return time.Time{}, err
 	}
 	now := time.Now()
 	dir := config.AgentDir(ws, agent)
@@ -53,4 +50,34 @@ func FetchResults(c Conn, root, ws, agent string) (time.Time, error) {
 		return time.Time{}, err
 	}
 	return now, nil
+}
+
+// results are an Agent's Result Branch, Checkpoint and session refs.
+func results(agent string) []string {
+	return []string{"refs/heads/sirb/" + agent, "refs/sirb/checkpoints/" + agent, "refs/sirb/sessions/" + agent}
+}
+
+// fetch fetches each of src into dst. Only the first is required.
+func (c Conn) fetch(root, ws string, src, dst []string) error {
+	url := c.Target + ":" + RepoPath(ws)
+	for i, r := range src {
+		_, err := c.git(root, "fetch", "-q", url, "+"+r+":"+dst[i])
+		if err != nil && (i == 0 || !strings.Contains(err.Error(), "couldn't find remote ref")) {
+			return err
+		}
+	}
+	return nil
+}
+
+// AbandonedPrefix is where the laptop keeps an Abandoned copy's refs.
+func AbandonedPrefix(agent, machine string) string {
+	return "refs/sirb/abandoned/" + agent + "/" + machine + "/"
+}
+
+// FetchAbandoned fetches an Abandoned copy's Result Branch, Checkpoint and
+// session into AbandonedPrefix + branch, checkpoint and session, never over
+// the live refs.
+func FetchAbandoned(c Conn, root, ws, agent string) error {
+	p := AbandonedPrefix(agent, c.Name)
+	return c.fetch(root, ws, results(agent), []string{p + "branch", p + "checkpoint", p + "session"})
 }

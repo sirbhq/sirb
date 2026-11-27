@@ -132,3 +132,30 @@ func TestFetchResults(t *testing.T) {
 		t.Fatalf("sessions %s", got)
 	}
 }
+
+// An Abandoned copy's refs land beside the live ones, never over them.
+func TestFetchAbandoned(t *testing.T) {
+	home := testenv.FakeSSH(t)
+	root := localRepo(t)
+	base := git(t, root, "rev-parse", "HEAD")
+	if err := PushBase(conn(), root, "ws", "a", base); err != nil {
+		t.Fatal(err)
+	}
+	bare := filepath.Join(home, RepoPath("ws"))
+	c1 := remoteCommit(t, bare, base, "old copy", false)
+	git(t, bare, "update-ref", "refs/sirb/checkpoints/a", c1)
+	git(t, root, "branch", "sirb/a", base)
+	if err := FetchAbandoned(conn(), root, "ws", "a"); err != nil {
+		t.Fatal(err)
+	}
+	p := AbandonedPrefix("a", "homebox")
+	if got := git(t, root, "rev-parse", p+"branch"); got != c1 {
+		t.Fatalf("%sbranch = %s, want %s", p, got, c1)
+	}
+	if got := git(t, root, "rev-parse", p+"checkpoint"); got != c1 {
+		t.Fatalf("%scheckpoint = %s", p, got)
+	}
+	if got := git(t, root, "rev-parse", "sirb/a"); got != base {
+		t.Fatalf("live sirb/a moved to %s", got)
+	}
+}

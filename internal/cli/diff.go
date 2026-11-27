@@ -67,6 +67,11 @@ func runDiff(cmd *cobra.Command, args []string) (paged bool, err error) {
 // commit of its Worktree, or for a remote Agent a fetch. A Machine that can't
 // be reached leaves the work fetched last, and says how old it is.
 func checkpoint(cmd *cobra.Command, rec agent.Record) error {
+	defer func() { // after the fetch: against the latest Branch
+		for _, ref := range agent.KeptCopies(rec) {
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: an old copy of %s, from before its restart, has work of its own in %s\n", rec.Name, ref)
+		}
+	}()
 	if !rec.Remote() {
 		return agent.Checkpoint(rec)
 	}

@@ -43,6 +43,7 @@ func followEnv(t *testing.T) (e *env, f *Follower, rec Record, state *State, pol
 			return RemoteStatus{Agents: []RemoteAgent{{ID: rec.ID(), State: s, Title: "t-" + string(s)}}}, nil
 		},
 		Fetch: func(m config.Machine, r Record) error { n++; return nil },
+		Keep:  func(config.Machine, Record) error { return nil },
 	}
 	return e, f, rec, &s, &perr, &n
 }
@@ -313,14 +314,24 @@ func TestFollowerRemovesOldCopy(t *testing.T) {
 		rms = append(rms, m.Name+" "+id)
 		return errors.New("ignored")
 	}
+	keepErr := errors.New("fetch failed")
+	f.Keep = func(m config.Machine, r Record) error {
+		rms = append(rms, "keep "+m.Name)
+		return keepErr
+	}
 	t0 := time.Unix(1_000_000, 0)
+	f.Follow(e.tm, t0.Add(-10*time.Second)) // its work can't be kept yet: nothing removed
+	if len(rms) != 1 || rms[0] != "keep homebox" {
+		t.Fatalf("calls = %v", rms)
+	}
+	rms, keepErr = nil, nil
 	for i := 0; i < 3; i++ {
 		if err := f.Follow(e.tm, t0.Add(time.Duration(i)*5*time.Second)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(rms) != 1 || rms[0] != "homebox "+rec.ID() {
-		t.Fatalf("rm calls = %v", rms)
+	if len(rms) != 2 || rms[0] != "keep homebox" || rms[1] != "homebox "+rec.ID() {
+		t.Fatalf("calls = %v", rms)
 	}
 	if got, _ := Load(rec.ID()); len(got.Abandoned) != 0 || got.Machine != "spare" {
 		t.Fatalf("record = %+v", got)

@@ -63,3 +63,20 @@ func TestDiffWhileUnreachable(t *testing.T) {
 		t.Fatal("Result Branch deleted")
 	}
 }
+
+// An Abandoned copy's work kept to the side is named on diff, until the
+// Branch holds it.
+func TestDiffNamesKeptCopy(t *testing.T) {
+	isolate(t)
+	gitIdentity(t)
+	rec, root := repoWithAgent(t, "a", agent.Working, map[string]string{"a.txt": "restarted\n"})
+	git(t, root, "update-ref", "refs/sirb/abandoned/a/homebox/branch", git(t, root, "commit-tree", "-p", rec.Base, "-m", "old copy", rec.Base+"^{tree}"))
+	want := "warning: an old copy of a, from before its restart, has work of its own in refs/sirb/abandoned/a/homebox/branch"
+	if out, err := runErr(t, "diff", "a"); err != nil || !strings.Contains(out, want) {
+		t.Fatalf("diff: %v\n%s", err, out)
+	}
+	git(t, root, "update-ref", "refs/sirb/abandoned/a/homebox/branch", rec.Base)
+	if out, _ := runErr(t, "diff", "a"); strings.Contains(out, "old copy") {
+		t.Fatalf("diff still warns:\n%s", out)
+	}
+}

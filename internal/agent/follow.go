@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sirbhq/sirb/internal/config"
@@ -51,6 +53,7 @@ type Follower struct {
 	Poll  func(m config.Machine) (RemoteStatus, error)
 	Fetch func(m config.Machine, r Record) error
 	Rm    func(m config.Machine, id string) error // an Abandoned copy
+	Keep  func(m config.Machine, r Record) error  // fetches an Abandoned copy to the side, before Rm
 
 	polled    map[string]time.Time // last poll per Machine
 	failSince map[string]time.Time // first failed poll since the last answer
@@ -71,6 +74,10 @@ func pollWithin(m config.Machine, d time.Duration) (RemoteStatus, error) {
 func rmSSH(m config.Machine, id string) error {
 	_, err := remote.Dial(m).RunTimeout(pollTimeout, nil, remote.HelperPath, "helper", "rm", id)
 	return err
+}
+
+func keepSSH(m config.Machine, r Record) error {
+	return remote.FetchAbandoned(remote.Dial(m), r.Root, r.Workspace, r.Name)
 }
 
 func fetchSSH(m config.Machine, r Record) error {
@@ -144,6 +151,9 @@ func (f *Follower) Follow(c *tmux.Client, now time.Time) error {
 	if f.Rm == nil {
 		f.Rm = rmSSH
 	}
+	if f.Keep == nil {
+		f.Keep = keepSSH
+	}
 	recs, err := List()
 	if err != nil {
 		return err
@@ -215,10 +225,15 @@ func (f *Follower) Follow(c *tmux.Client, now time.Time) error {
 }
 
 // dropOld runs `helper rm` on m for r's old copy, if m still has it, errors
-// ignored, and takes m off r's Abandoned.
+// ignored, and takes m off r's Abandoned. The copy's work is fetched to
+// remote.AbandonedPrefix first; if that fails nothing is removed and it is
+// tried again next poll.
 func (f *Follower) dropOld(m config.Machine, r Record, st RemoteStatus) error {
 	for _, a := range st.Agents {
 		if a.ID == r.ID() {
+			if err := f.Keep(m, r); err != nil {
+				return err
+			}
 			f.Rm(m, r.ID())
 		}
 	}
@@ -334,6 +349,20 @@ func FetchRemote(rec Record) error {
 	}
 	_, err = remote.FetchResults(c, rec.Root, rec.Workspace, rec.Name)
 	return err
+}
+
+// KeptCopies are the side refs (remote.AbandonedPrefix + "branch") of rec's
+// Abandoned copies that hold work its Branch lacks.
+func KeptCopies(rec Record) []string {
+	refs, _ := gitx.Refs(rec.Root, "refs/sirb/abandoned/"+rec.Name+"/")
+	var kept []string
+	for ref := range refs {
+		if strings.HasSuffix(ref, "/branch") && exec.Command("git", "-C", rec.Root, "merge-base", "--is-ancestor", ref, "refs/heads/"+rec.Branch).Run() != nil {
+			kept = append(kept, ref)
+		}
+	}
+	slices.Sort(kept)
+	return kept
 }
 
 // FetchedAt is when the Agent's results were last fetched.
