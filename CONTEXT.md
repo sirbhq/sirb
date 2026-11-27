@@ -128,7 +128,7 @@ _Avoid_: dashboard (the whole UI is the dashboard), summary
 - An **Agent** runs one **Agent CLI** using that user's **Provider Login**; Provider Logins are never written to remote disk and never shared between users
 - Every **Machine** runs one **Machine Helper**
 - sirb creates, stops and deletes only **Cloud Machines**; **Owned Machines** belong to the user and sirb only runs Agents on them
-- Every **Agent** has a series of **Checkpoints**; a `lost` Agent restarts from its latest one on a Machine chosen by **Placement**
+- Every **Agent** has a series of **Checkpoints**; a `lost` Agent restarts from its latest one on the first other **Owned Machine** with room (on the laptop only when the user asks)
 - Each **Agent CLI**'s **Agent Profile** travels to every Machine with the Agent, so it behaves the same everywhere
 - A **Machine** goes through **Setup** once per **Workspace** before that Workspace's first Agent starts there; on **Owned Machines**, system-wide installs need the user's yes
 - Existing **Cloud Machines** are reused before a new one is created; each watches its own **Idle** time, so it shuts down even if the Local Machine is offline

@@ -8,15 +8,15 @@ Owned Machines: run Agents on your own servers over SSH.
 
 ### Added
 
-- `sirb machine add|ls|rm|ssh`: add your own Linux or macOS servers. sirb uses your `ssh` and its config, checks each server for git 2.40+ and tmux 3.3+ and says what is missing, offers to install git or tmux only when you say yes, and copies itself there as the Machine Helper.
+- `sirb machine add|ls|rm|ssh`: add your own Linux or macOS servers. sirb uses your `ssh` and its config, checks each server for git 2.40+ and tmux 3.3+ and says what is missing (an unknown host key too: accept it once with `ssh <target>`), offers to install git or tmux only when you say yes, and copies itself there as the Machine Helper.
 - `sirb new --on <machine>` starts an Agent on a server. Your code goes there with git over ssh, and the Agent's work comes back to `sirb/<agent>`, so `diff` and `merge` work as usual.
 - Placement: without `--on`, an Agent goes to the laptop unless it is Full or short of Headroom, then to the first server with room (`--max-agents` sets an Agent Limit). Servers are only asked when the laptop is skipped.
 - Provider Logins reach a server's Agent without ever being written to its disk or put in a command line.
 - Checkpoints: every 5 minutes and on done or blocked, the Agent's work is saved to a hidden ref and fetched to the laptop.
-- The `lost` Agent State: a server that has not answered for 60 seconds turns its Agents lost; they come back by themselves when it answers. `r` or `sirb resume` restarts a lost Agent from its last Checkpoint on a Machine chosen by Placement. Claude Code and Gemini CLI keep their conversation; Codex and OpenCode start again from their task.
+- The `lost` Agent State: a server that has not answered for 60 seconds turns its Agents lost; they come back by themselves when it answers. `r` or `sirb resume` restarts a lost Agent from its last Checkpoint on the first other server with room, never on the laptop unless you run `sirb resume <agent> --on laptop`. Claude Code and Gemini CLI keep their conversation; Codex and OpenCode start again from their task.
 - Your Agent Profile (e.g. `~/.claude/CLAUDE.md`, skills and commands) and Extra Files follow Agents to servers. Claude Code's MCP servers go too, except those with secrets in their config unless you list them under `[sync] mcp`.
 - A server's Agent installs its Agent CLI there if it is missing (needs curl or npm).
-- Agents run inside the repo's dev container when it has one and the Machine has the devcontainer CLI and Docker.
+- Agents on a server run inside the repo's dev container when it has one and the server has the devcontainer CLI and Docker. On the laptop `.devcontainer` is ignored.
 - The sidebar groups Agents by Machine, and the Fleet panel and `sirb fleet` show every Machine's load.
 
 ### Changed

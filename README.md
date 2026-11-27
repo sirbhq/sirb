@@ -44,7 +44,7 @@ Without the dashboard, everything is a plain command. For scripts, `--json` work
 | `sirb diff <agent>` | Show the Agent's changes, in `$PAGER`; sirb commits the Agent's Worktree first, so edits it has not committed yet are included |
 | `sirb merge <agent>` | Merge the Agent's Result Branch (`sirb/<agent>`) into your current branch (`--squash`); sirb commits the Worktree first. Refuses while a git cherry-pick, revert, merge or rebase is in progress |
 | `sirb stop <agent>` | Stop an Agent, keeping its Worktree and work |
-| `sirb resume <agent>` | Restart a stopped Agent in its Worktree, or a `lost` one from its Checkpoint |
+| `sirb resume <agent>` | Restart a stopped Agent in its Worktree, or a `lost` one from its Checkpoint (`--on <machine>` or `--on laptop` picks where) |
 | `sirb rm <agent>` | Stop an Agent and delete its Worktree; the branch is kept (`--delete-branch` removes it too, but refuses while the branch has work not merged into your current branch; `--force` overrides. For an Agent whose Machine can't be reached, `rm` needs `--force`) |
 | `sirb fleet` | Show each Machine's load and whether it is Full |
 | `sirb machine add\|ls\|rm\|ssh` | Manage Owned Machines; `ssh` opens a tab logged in to one |
@@ -89,7 +89,7 @@ On a plain tab, `stop` closes the shell, `resume` opens a new one in its last di
 
 ## Owned Machines
 
-Your own servers can run Agents too. sirb reaches them with your `ssh`, so your `~/.ssh/config`, keys and ssh-agent work as usual. A server needs Linux or macOS, ssh without a password prompt, `sh`, git 2.40 or newer and tmux 3.3 or newer. curl or npm is needed only if sirb has to install an Agent CLI there.
+Your own servers can run Agents too. sirb reaches them with your `ssh`, so your `~/.ssh/config`, keys and ssh-agent work as usual. A server needs Linux or macOS, ssh without a password prompt and with its host key already accepted (run `ssh <target>` once and check the fingerprint), `sh`, git 2.40 or newer and tmux 3.3 or newer. curl or npm is needed only if sirb has to install an Agent CLI there.
 
 ```
 sirb machine add homebox --ssh me@192.168.1.20 --max-agents 3
@@ -102,9 +102,9 @@ sirb new claude "add api tests" --on homebox
 - **Code and results.** sirb pushes your code to the server with git over ssh and fetches the Agent's work back to `sirb/<agent>`, so `diff` and `merge` work as for a local Agent. Extra Files and your Agent Profile (e.g. `~/.claude/CLAUDE.md`) go along. MCP servers with secrets in their config go only when listed in the global config under `[sync] mcp = [...]`.
 - **Provider Logins** stay in your keychain. sirb hands one to the Agent when it starts; it is never written to the server's disk or put in a command line.
 - **Checkpoints.** Every 5 minutes, and whenever an Agent is done or blocked, the server saves its work to a hidden ref, and sirb fetches it.
-- **lost.** A server that has not answered for 60 seconds turns its Agents `lost`. They keep running there, and they get their real state back when it answers again. To move a lost Agent, press `r` in the dashboard or run `sirb resume <agent>`: it restarts from its last Checkpoint on a Machine chosen by Placement. Claude Code and Gemini CLI keep their conversation. Codex and OpenCode start again from their task.
+- **lost.** A server that has not answered for 60 seconds turns its Agents `lost`. They keep running there, and they get their real state back when it answers again. To move a lost Agent, press `r` in the dashboard or run `sirb resume <agent>`: it restarts from its last Checkpoint on the first other server with room. It never restarts on the laptop by itself, because its files and conversation were written on the server; run `sirb resume <agent> --on laptop` to ask for that. Claude Code and Gemini CLI keep their conversation. Codex and OpenCode start again from their task.
 - **While a server is down,** `diff` and `merge` use the work fetched last and say how old it is. `rm` needs `--force`, because sirb can't check the server's Worktree.
-- **Dev containers.** If the repo has a `.devcontainer` and the Machine has the devcontainer CLI and Docker, the Agent runs inside the container, as its `remoteUser`. If Claude Code asks there whether to trust the folder, the Agent shows as blocked.
+- **Dev containers.** On a server only: if the repo has a `.devcontainer` and the server has the devcontainer CLI and Docker, the Agent runs inside the container, as its `remoteUser`. If Claude Code asks there whether to trust the folder, the Agent shows as blocked. On the laptop `.devcontainer` is ignored.
 - **Shell tabs** stay on the laptop. Use `sirb machine ssh homebox` for a tab logged in to the server.
 
 ## Configuration

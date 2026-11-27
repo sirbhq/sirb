@@ -69,7 +69,7 @@ func Repo(ws string) string { return filepath.Join(config.Home(), "repos", ws+".
 
 // Start makes the Agent's Worktree from Base (from Start, for a restart) in
 // the Workspace's bare repo on a new Branch and runs its CLI in session
-// a-<ws>-<agent>.
+// a_<ws>_<agent>.
 func (h *Helper) Start(req StartReq) (agent.Record, error) {
 	id := req.Workspace + "/" + req.Name
 	if err := agent.ValidID(id); err != nil {
