@@ -19,6 +19,8 @@ import (
 type Actions struct {
 	Load    func() ([]agent.Record, error)
 	Machine func() (usage.MachineStatus, error)
+	// Machines is each Owned Machine's last known load.
+	Machines func() []MachineLoad
 	// Usage measures r: CPU, memory and tokens of its running processes.
 	Usage  func(r agent.Record) agent.Row
 	Show   func(id string) error                 // enter
@@ -34,6 +36,15 @@ type Actions struct {
 	Quit   func() error          // q: detach the dashboard (Agents keep running)
 }
 
+// MachineLoad is an Owned Machine for the Fleet panel. Reachable is false
+// when its status cache is missing or stale.
+type MachineLoad struct {
+	Name      string
+	Max       int // Agent Limit; 0 = none
+	Reachable bool
+	Status    usage.MachineStatus
+}
+
 // Sidebar is the dashboard's left pane: Workspaces with their Agents, and
 // the Fleet. It refreshes every second.
 type Sidebar struct {
@@ -42,6 +53,7 @@ type Sidebar struct {
 	use    map[string]string // ID → "4% cpu · 266M · 1.2M tokens", for running Agents
 	mach   usage.MachineStatus
 	machOK bool
+	owned  []MachineLoad
 	cursor int
 	width  int
 	height int // 0 until the first WindowSizeMsg: draw everything
@@ -52,11 +64,12 @@ type Sidebar struct {
 type (
 	tickMsg struct{}
 	dataMsg struct {
-		recs    []agent.Record
-		use     map[string]string
-		mach    usage.MachineStatus
-		machErr error
-		err     error
+		recs     []agent.Record
+		use      map[string]string
+		mach     usage.MachineStatus
+		machErr  error
+		machines []MachineLoad
+		err      error
 	}
 	doneMsg struct {
 		err  error
@@ -72,7 +85,7 @@ func tick() tea.Cmd {
 }
 
 func (m Sidebar) refresh() tea.Cmd {
-	load, machine, use := m.act.Load, m.act.Machine, m.act.Usage
+	load, machine, use, machines := m.act.Load, m.act.Machine, m.act.Usage, m.act.Machines
 	return func() tea.Msg {
 		var d dataMsg
 		if load != nil {
@@ -88,6 +101,9 @@ func (m Sidebar) refresh() tea.Cmd {
 		}
 		if machine != nil {
 			d.mach, d.machErr = machine()
+		}
+		if machines != nil {
+			d.machines = machines()
 		}
 		return d
 	}
@@ -128,7 +144,7 @@ func (m Sidebar) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		prev := m.selected()
 		m.err = ""
-		m.recs, m.use, m.mach, m.machOK = groupByWorkspace(msg.recs), msg.use, msg.mach, msg.machErr == nil
+		m.recs, m.use, m.mach, m.machOK, m.owned = groupByWorkspace(msg.recs), msg.use, msg.mach, msg.machErr == nil, msg.machines
 		m.cursor = 0
 		for i, r := range m.recs {
 			if r.ID() == prev {
@@ -352,7 +368,6 @@ func (m Sidebar) render() ([]string, int) {
 	if len(m.recs) == 0 {
 		b = append(b, m.line(styleDim.Render("no agents · n new agent"), ""))
 	}
-	running := 0
 	for i := 0; i < len(m.recs); {
 		ws := m.recs[i].Group()
 		j := i
@@ -362,9 +377,6 @@ func (m Sidebar) render() ([]string, int) {
 		b = append(b, m.line("▾ "+ws, rollup(m.recs[i:j])))
 		for k := i; k < j; k++ {
 			r := m.recs[k]
-			if r.State != agent.Stopped {
-				running++
-			}
 			mark, name := "  ", r.Name
 			if r.Title != "" && r.CLI == agent.Shell {
 				name = r.Title // a tab's shell-N name says nothing once it has a title
@@ -382,7 +394,11 @@ func (m Sidebar) render() ([]string, int) {
 				mark, name = styleSelected.Render("› "), styleSelected.Render(name)
 				cur = len(b)
 			}
-			b = append(b, m.line(mark+stateStyle(r.State).Render(symbol(r.State))+" "+name, ""))
+			at := ""
+			if r.Remote() {
+				at = styleDim.Render("@" + r.Machine)
+			}
+			b = append(b, m.line(mark+stateStyle(r.State).Render(symbol(r.State))+" "+name, at))
 			if u := m.use[r.ID()]; u != "" {
 				b = append(b, m.line("    "+styleDim.Render(u), ""))
 			}
@@ -390,27 +406,40 @@ func (m Sidebar) render() ([]string, int) {
 		i = j
 	}
 	b = append(b, "", m.line(styleHeader.Render("FLEET"), ""))
-	if m.machOK {
-		b = append(b, m.line(m.mach.Name, ""))
-		for _, u := range []struct {
-			k string
-			v float64
-		}{{"mem ", m.mach.MemPct}, {"cpu ", m.mach.CPUPct}, {"disk", m.mach.DiskPct}} {
-			// ponytail: fixed 80% line (the default Full threshold); read config.Global if users change it.
-			s := styleDim
-			if u.v >= 80 {
-				s = stateStyle(agent.Blocked)
-			}
-			b = append(b, m.line(fmt.Sprintf("  %s %3.0f%% %s", u.k, u.v, s.Render(bar(u.v))), ""))
+	count := map[string]int{} // not stopped, per Machine
+	for _, r := range m.recs {
+		if r.State != agent.Stopped {
+			count[r.Machine]++
 		}
+	}
+	plural := func(n int) string {
+		if n == 1 {
+			return "agent"
+		}
+		return "agents"
+	}
+	if m.machOK {
+		b = append(b, m.fleetBars("laptop", m.mach)...)
 	} else {
 		b = append(b, m.line("laptop mem/cpu/disk n/a", ""))
 	}
-	agents := "agents"
-	if running == 1 {
-		agents = "agent"
+	b = append(b, m.line(fmt.Sprintf("  %d %s", count["laptop"]+count[""], plural(count["laptop"]+count[""])), ""))
+	for _, o := range m.owned {
+		if !o.Reachable {
+			b = append(b, m.line(o.Name+"  "+styleDim.Render("unreachable"), ""))
+			continue
+		}
+		b = append(b, m.fleetBars(o.Name, o.Status)...)
+		n := fmt.Sprintf("%d", count[o.Name])
+		if o.Max > 0 {
+			n += fmt.Sprintf("/%d", o.Max)
+		}
+		w := plural(count[o.Name])
+		if o.Max > 0 {
+			w = "agents"
+		}
+		b = append(b, m.line(fmt.Sprintf("  %s %s", n, w), ""))
 	}
-	b = append(b, m.line(fmt.Sprintf("%d %s", running, agents), ""))
 	b = append(b, "", m.line(styleDim.Render("c shell · n agent · q quit"), ""))
 	if m.note != "" {
 		for _, l := range strings.Split(ansi.Wrap(m.note, m.width-2, " "), "\n") {
@@ -421,4 +450,21 @@ func (m Sidebar) render() ([]string, int) {
 		b = append(b, "", m.line(styleError.Render(ansi.Truncate(m.err, m.width-2, "…")), ""))
 	}
 	return b, cur
+}
+
+// fleetBars is a Machine's name and its mem, cpu and disk bars.
+func (m Sidebar) fleetBars(name string, st usage.MachineStatus) []string {
+	b := []string{m.line(name, "")}
+	for _, u := range []struct {
+		k string
+		v float64
+	}{{"mem ", st.MemPct}, {"cpu ", st.CPUPct}, {"disk", st.DiskPct}} {
+		// ponytail: fixed 80% line (the default Full threshold); read config.Global if users change it.
+		s := styleDim
+		if u.v >= 80 {
+			s = stateStyle(agent.Blocked)
+		}
+		b = append(b, m.line(fmt.Sprintf("  %s %3.0f%% %s", u.k, u.v, s.Render(bar(u.v))), ""))
+	}
+	return b
 }

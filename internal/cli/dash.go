@@ -120,9 +120,13 @@ func detachDash(tm *tmux.Client) error {
 
 func sidebarActions(tm *tmux.Client) tui.Actions {
 	return tui.Actions{
-		Load:    agent.List,
-		Machine: usage.Machine,
+		Load:     agent.List,
+		Machine:  usage.Machine,
+		Machines: machineLoads,
 		Usage: func(r agent.Record) agent.Row {
+			if r.Remote() {
+				return remoteRow(r)
+			}
 			return agent.Probe{PanePID: tm.PanePID, Usage: usage.Agent, Tokens: agent.ClaudeTokens}.BuildRow(r)
 		},
 		Show: func(id string) error { return dash.Show(tm, id) },

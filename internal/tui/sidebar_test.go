@@ -38,6 +38,7 @@ func fleet() []agent.Record {
 		{Workspace: agent.Tabs, Place: "blog", Name: "shell-2", CLI: agent.Shell, Detected: "claude", Machine: "laptop", State: agent.Working, CreatedAt: t0.Add(5 * time.Minute)},
 		{Workspace: "website", Name: "docs", Title: "Auth", TitleSet: true, Machine: "laptop", State: agent.Done, CreatedAt: t0.Add(time.Minute)},
 		{Workspace: "website", Name: "shell", CLI: agent.Shell, Detected: "claude", Title: "Fix the login bug", Machine: "laptop", State: agent.Working, CreatedAt: t0.Add(3 * time.Minute)},
+		{Workspace: "website", Name: "api-tests-with-a-very-long-name", Machine: "homebox", State: agent.Lost, CreatedAt: t0.Add(6 * time.Minute)},
 	}
 }
 
@@ -55,7 +56,8 @@ func loaded(t *testing.T, a Actions) Sidebar {
 		"shop-api/refactor": usageLine(agent.Row{Running: true, UsageOK: true, CPU: 5, Mem: 266}),
 		"tabs/shell-2":      usageLine(agent.Row{Running: true, UsageOK: true, CPU: 3, Mem: 1229, Tokens: &usage.Tokens{In: 3, Out: 40_000, CacheRead: 1_160_000}}),
 	}
-	m, _ = step(t, m, dataMsg{recs: fleet(), use: use, mach: usage.MachineStatus{Name: "laptop", MemPct: 78, CPUPct: 41, DiskPct: 85}})
+	m, _ = step(t, m, dataMsg{recs: fleet(), use: use, mach: usage.MachineStatus{Name: "laptop", MemPct: 78, CPUPct: 41, DiskPct: 85},
+		machines: []MachineLoad{{Name: "homebox", Max: 3, Reachable: true, Status: usage.MachineStatus{MemPct: 31, CPUPct: 10, DiskPct: 50}}, {Name: "gcp-1", Max: 0}}})
 	return m
 }
 
@@ -102,6 +104,18 @@ func TestSidebarRender(t *testing.T) {
 	}
 }
 
+func TestSidebarRemoteRows(t *testing.T) {
+	v := loaded(t, Actions{}).View()
+	for _, want := range []string{"@homebox", "? api-tests", "homebox\n", "1/3 agents", "gcp-1  unreachable"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("want %q in\n%s", want, v)
+		}
+	}
+	if !strings.Contains(stateStyle(agent.Lost).Render("?"), "?") || stateStyle(agent.Lost).GetForeground() != stateStyle(agent.Blocked).GetForeground() {
+		t.Error("lost mark must use the blocked color")
+	}
+}
+
 func TestSidebarKeys(t *testing.T) {
 	var calls []string
 	rec := func(what string) func(string) error {
@@ -127,6 +141,7 @@ func TestSidebarKeys(t *testing.T) {
 	press(runes("j"))
 	press(runes("j"))
 	press(runes("j"))
+	press(runes("j"))
 	press(runes("j")) // stays on the last row
 	press(tea.KeyMsg{Type: tea.KeyEnter})
 	press(runes("k"))
@@ -139,8 +154,8 @@ func TestSidebarKeys(t *testing.T) {
 	press(runes("t"))
 	want := []string{
 		"select shop-api/refactor", "select tabs/shell", "select tabs/shell-2", "select website/docs",
-		"select website/shell", "show website/shell", "select website/docs", "select tabs/shell-2",
-		"stop tabs/shell-2", "select tabs/shell", "resume tabs/shell", "new", "shell", "title tabs/shell",
+		"select website/shell", "select website/api-tests-with-a-very-long-name", "show website/api-tests-with-a-very-long-name",
+		"select website/shell", "select website/docs", "stop website/docs", "select tabs/shell-2", "resume tabs/shell-2", "new", "shell", "title tabs/shell-2",
 	}
 	if strings.Join(calls, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("calls =\n%s\nwant\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))
@@ -188,7 +203,7 @@ func TestSidebarRowAt(t *testing.T) {
 	// shell-2, ▾ website, docs, shell, then the fleet.
 	// refactor and shell-2 have a usage line under them, which selects them too.
 	want := map[int]string{0: "", 1: "", 2: "shop-api/fix-login", 3: "shop-api/refactor", 4: "shop-api/refactor", 5: "tabs/shell", 6: "",
-		7: "tabs/shell-2", 8: "tabs/shell-2", 9: "", 10: "website/docs", 11: "website/shell", 12: "", 14: "", -1: ""}
+		7: "tabs/shell-2", 8: "tabs/shell-2", 9: "", 10: "website/docs", 11: "website/shell", 12: "website/api-tests-with-a-very-long-name", 13: "", 15: "", -1: ""}
 	lines := strings.Split(m.View(), "\n")
 	for y, id := range want {
 		got := ""

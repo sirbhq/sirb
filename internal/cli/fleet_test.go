@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sirbhq/sirb/internal/agent"
 	"github.com/sirbhq/sirb/internal/tmux"
@@ -156,5 +157,30 @@ func TestDashSplitFlags(t *testing.T) {
 		if _, err := runErr(t, args...); err == nil || !strings.Contains(err.Error(), "exactly one of -h and -v") {
 			t.Fatalf("%v: err = %v", args, err)
 		}
+	}
+}
+
+func TestFleetJSONMachines(t *testing.T) {
+	isolate(t)
+	home := os.Getenv("SIRB_HOME")
+	cfg := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "sirb")
+	os.MkdirAll(cfg, 0o755)
+	os.MkdirAll(filepath.Join(home, "machines"), 0o755)
+	os.WriteFile(filepath.Join(cfg, "config.toml"), []byte("[[machines]]\nname = \"fresh\"\nssh = \"a@b\"\nmax_agents = 3\n\n[[machines]]\nname = \"stale\"\nssh = \"a@c\"\n"), 0o644)
+	at := func(d time.Duration) string { return time.Now().Add(-d).UTC().Format(time.RFC3339Nano) }
+	os.WriteFile(filepath.Join(home, "machines", "fresh.json"), []byte(`{"Machine":{"MemPct":90},"polled_at":"`+at(5*time.Second)+`"}`), 0o644)
+	os.WriteFile(filepath.Join(home, "machines", "stale.json"), []byte(`{"Machine":{"MemPct":10},"polled_at":"`+at(5*time.Minute)+`"}`), 0o644)
+	var rows []map[string]any
+	if err := json.Unmarshal([]byte(run(t, "fleet", "--json")), &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 || rows[0]["machine"] != "laptop" || rows[0]["reachable"] != true {
+		t.Fatalf("rows = %v", rows)
+	}
+	if rows[1]["machine"] != "fresh" || rows[1]["reachable"] != true || rows[1]["max_agents"] != float64(3) || rows[1]["mem_pct"] != float64(90) || rows[1]["full"] != true {
+		t.Fatalf("fresh = %v", rows[1])
+	}
+	if rows[2]["machine"] != "stale" || rows[2]["reachable"] != false {
+		t.Fatalf("stale = %v", rows[2])
 	}
 }
