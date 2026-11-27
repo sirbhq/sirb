@@ -85,7 +85,7 @@ func startRemote(o StartOpts, m config.Machine, ws workspace.Workspace, rec Reco
 }
 
 // maxExtraBytes caps the Extra Files sent to a Machine in total.
-const maxExtraBytes = 50 << 20
+const maxExtraBytes int64 = 50 << 20
 
 // ExtraFile is one Extra File's content for the Helper to write.
 type ExtraFile struct {
@@ -106,12 +106,12 @@ func syncExtra(root string) (files map[string]ExtraFile, warnings []string) {
 		var data []byte
 		var info os.FileInfo
 		if err == nil {
-			if data, err = os.ReadFile(abs); err == nil {
-				info, err = os.Stat(abs)
+			if info, err = os.Stat(abs); err == nil && int64(total)+info.Size() > maxExtraBytes {
+				err = errors.New("over the 50 MB limit")
 			}
 		}
-		if err == nil && total+len(data) > maxExtraBytes {
-			err = errors.New("over the 50 MB limit")
+		if err == nil {
+			data, err = os.ReadFile(abs)
 		}
 		if err != nil {
 			warnings = append(warnings, "warning: not copying "+f+": "+err.Error())

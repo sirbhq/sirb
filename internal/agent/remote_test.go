@@ -170,3 +170,16 @@ func TestExtraFilesReachRemoteWorktree(t *testing.T) {
 		t.Fatalf("notes = %q", notes)
 	}
 }
+
+func TestExtraFilesRefuseSymlinkOut(t *testing.T) {
+	e := newEnv(t)
+	out := t.TempDir()
+	writeFile(t, filepath.Join(out, "key"), "private", 0o600)
+	os.Symlink(filepath.Join(out, "key"), filepath.Join(e.root, "link"))
+	os.Symlink(out, filepath.Join(e.root, "dir"))
+	writeFile(t, filepath.Join(e.root, ".sirb.toml"), "[sync]\nextra_files = [\"link\", \"dir/key\"]\n", 0o644)
+	files, warns := syncExtra(e.root)
+	if len(files) != 0 || len(warns) != 2 {
+		t.Fatalf("files %v warns %q", files, warns)
+	}
+}

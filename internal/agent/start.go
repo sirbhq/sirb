@@ -453,6 +453,15 @@ func setupFailure(err error) (msg string, code int) {
 	return fmt.Sprintf("setup failed (exit %d)", ee.ExitCode()), ee.ExitCode()
 }
 
+// mustRel is filepath.Rel, or ".." when there is none.
+func mustRel(base, p string) string {
+	r, err := filepath.Rel(base, p)
+	if err != nil {
+		return ".."
+	}
+	return r
+}
+
 // extraFileOK checks one extra_files path: inside root and a regular file.
 // It returns the file's absolute path.
 func extraFileOK(root, rel string) (abs string, err error) {
@@ -461,6 +470,15 @@ func extraFileOK(root, rel string) (abs string, err error) {
 		return "", errors.New("path must be inside the Workspace")
 	}
 	abs = filepath.Join(root, clean)
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		rroot, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsLocal(mustRel(rroot, real)) {
+			return "", errors.New("path must be inside the Workspace")
+		}
+	}
 	info, err := os.Stat(abs)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", errors.New("file does not exist")
