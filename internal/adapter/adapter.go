@@ -27,6 +27,9 @@ type Adapter interface {
 	// resume flags or the task. The task never parses as a flag: it goes
 	// after "--" or into the CLI's prompt flag as one "--flag=<task>" word.
 	Command(task string, resume bool, args []string) []string
+	// Profile is the home-relative paths of the user's CLI setup that follow
+	// an Agent to a Machine, synced when present.
+	Profile() []string
 	Blocked(screen string) bool // fallback terminal watching
 	HasHooks() bool             // true if Prepare wires hook for blocked/done/working
 	CanPreApprove() bool        // true if Prepare turns Permission Rules into the CLI's own allow list

@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"archive/tar"
 	"bytes"
 	"encoding/json"
 	"os"
@@ -397,5 +398,69 @@ func TestTrustPromptIsBlocked(t *testing.T) {
 		if !a.Blocked(screen) {
 			t.Errorf("%s: trust prompt not blocked", cli)
 		}
+	}
+}
+
+func tarOf(t *testing.T, name string, typ byte, body string) *bytes.Buffer {
+	t.Helper()
+	var b bytes.Buffer
+	tw := tar.NewWriter(&b)
+	if err := tw.WriteHeader(&tar.Header{Name: name, Typeflag: typ, Mode: 0o644, Size: int64(len(body))}); err != nil {
+		t.Fatal(err)
+	}
+	tw.Write([]byte(body))
+	tw.Close()
+	return &b
+}
+
+func TestUnpackProfileRefuses(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		typ  byte
+	}{
+		{"../x", tar.TypeReg}, {"/etc/x", tar.TypeReg}, {".claude/../x", tar.TypeReg},
+		{".ssh/authorized_keys", tar.TypeReg}, {".claude/skills/../../.bashrc", tar.TypeReg},
+		{".claude/CLAUDE.md", tar.TypeSymlink}, {".claudeX/y", tar.TypeReg},
+	} {
+		home := t.TempDir()
+		if err := UnpackProfile(home, tarOf(t, tc.name, tc.typ, "x")); err == nil {
+			t.Errorf("%q (%c) was accepted", tc.name, tc.typ)
+		}
+		if es, _ := os.ReadDir(home); len(es) != 0 {
+			t.Errorf("%q wrote %v", tc.name, es)
+		}
+	}
+	home := t.TempDir()
+	if err := UnpackProfile(home, tarOf(t, ".claude/skills/a/SKILL.md", tar.TypeReg, "hi")); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(home, ".claude/skills/a/SKILL.md")); string(b) != "hi" {
+		t.Fatalf("got %q", b)
+	}
+}
+
+func TestPackProfileSkipsSymlinksOut(t *testing.T) {
+	home, out := t.TempDir(), t.TempDir()
+	os.MkdirAll(filepath.Join(home, ".claude/skills"), 0o755)
+	os.WriteFile(filepath.Join(out, "k"), []byte("secret"), 0o600)
+	os.WriteFile(filepath.Join(home, ".claude/CLAUDE.md"), []byte("ok"), 0o644)
+	os.Symlink(filepath.Join(out, "k"), filepath.Join(home, ".claude/skills/k"))
+	os.Symlink(out, filepath.Join(home, ".claude/agents"))
+	var b bytes.Buffer
+	if err := PackProfile(home, []string{".claude/CLAUDE.md", ".claude/skills", ".claude/agents", ".claude/nope"}, &b); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(b.String(), "secret") {
+		t.Fatal("symlink target packed")
+	}
+	dst := t.TempDir()
+	if err := UnpackProfile(dst, &b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, ".claude/CLAUDE.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(dst, ".claude/skills/k")); err == nil {
+		t.Fatal("symlink copied")
 	}
 }

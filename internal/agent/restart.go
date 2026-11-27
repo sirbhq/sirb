@@ -240,9 +240,7 @@ func restartRemote(m config.Machine, rec Record, task, start, old string, files 
 	for _, w := range warns {
 		fmt.Fprintln(warn, w)
 	}
-	if err := syncProfile(c, rec.CLI); err != nil {
-		return "", false, nil, err
-	}
+	syncProfileOnce(c, rec.CLI, func(s string) { fmt.Fprintln(warn, s) })
 	login, err := loginEnv(rec.CLI, warn)
 	if err != nil {
 		return "", false, nil, err

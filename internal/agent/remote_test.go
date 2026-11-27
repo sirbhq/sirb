@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sirbhq/sirb/internal/config"
@@ -181,5 +182,80 @@ func TestExtraFilesRefuseSymlinkOut(t *testing.T) {
 	files, warns := syncExtra(e.root)
 	if len(files) != 0 || len(warns) != 2 {
 		t.Fatalf("files %v warns %q", files, warns)
+	}
+}
+
+func put(t *testing.T, p, s string, m os.FileMode) {
+	t.Helper()
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	writeFile(t, p, s, m)
+}
+
+// localHome gives the laptop side a temp HOME, and no CLAUDE_CONFIG_DIR so
+// the fake ssh's remote home has its own ~/.claude.json.
+func localHome(t *testing.T) string {
+	t.Helper()
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	profileSynced = sync.Map{}
+	return h
+}
+
+func TestProfileSynced(t *testing.T) {
+	e := newEnv(t)
+	home := onMachine(t, sirbBin)
+	lh := localHome(t)
+	put(t, filepath.Join(lh, ".claude/CLAUDE.md"), "be nice\n", 0o644)
+	put(t, filepath.Join(lh, ".claude/skills/x/SKILL.md"), "skill\n", 0o644)
+	if _, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "fix it", On: "homebox", Tmux: e.tm, SirbPath: sirbBin}); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]string{".claude/CLAUDE.md": "be nice\n", ".claude/skills/x/SKILL.md": "skill\n"} {
+		if b, err := os.ReadFile(filepath.Join(home, p)); err != nil || string(b) != want {
+			t.Errorf("remote %s = %q, %v", p, b, err)
+		}
+	}
+}
+
+func TestMCPSecretsOptIn(t *testing.T) {
+	servers := `{"theme":"dark","mcpServers":{"fs":{"command":"fs-mcp"},"gh":{"command":"gh-mcp","env":{"GITHUB_TOKEN":"tok"}},"web":{"url":"https://x","headers":{"Authorization":"b"}}}}`
+	remoteMCP := func(home string) map[string]json.RawMessage {
+		b, _ := os.ReadFile(filepath.Join(home, ".claude.json"))
+		var top struct {
+			M map[string]json.RawMessage `json:"mcpServers"`
+		}
+		json.Unmarshal(b, &top)
+		return top.M
+	}
+	for _, tc := range []struct {
+		optIn string
+		want  []string
+	}{{"", []string{"fs"}}, {"[sync]\nmcp = [\"gh\"]\n", []string{"fs", "gh"}}} {
+		e := newEnv(t)
+		home := onMachine(t, sirbBin)
+		lh := localHome(t)
+		put(t, filepath.Join(lh, ".claude.json"), servers, 0o600)
+		put(t, filepath.Join(home, ".claude.json"), `{"keep":1}`, 0o600)
+		if tc.optIn != "" {
+			f, _ := os.OpenFile(config.GlobalPath(), os.O_APPEND|os.O_WRONLY, 0o644)
+			f.WriteString("\n" + tc.optIn)
+			f.Close()
+		}
+		if _, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "fix it", On: "homebox", Tmux: e.tm, SirbPath: sirbBin}); err != nil {
+			t.Fatal(err)
+		}
+		got := remoteMCP(home)
+		if len(got) != len(tc.want) {
+			t.Fatalf("optIn %q: remote servers = %v, want %v", tc.optIn, got, tc.want)
+		}
+		for _, n := range tc.want {
+			if _, ok := got[n]; !ok {
+				t.Fatalf("optIn %q: missing %s in %v", tc.optIn, n, got)
+			}
+		}
+		if b, _ := os.ReadFile(filepath.Join(home, ".claude.json")); !strings.Contains(string(b), `"keep"`) {
+			t.Fatalf("other keys lost: %s", b)
+		}
 	}
 }

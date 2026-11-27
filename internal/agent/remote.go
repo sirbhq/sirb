@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 
+	"github.com/sirbhq/sirb/internal/adapter"
 	"github.com/sirbhq/sirb/internal/config"
 	"github.com/sirbhq/sirb/internal/remote"
 	"github.com/sirbhq/sirb/internal/workspace"
@@ -54,9 +57,7 @@ func startRemote(o StartOpts, m config.Machine, ws workspace.Workspace, rec Reco
 			o.Note(w)
 		}
 	}
-	if err := syncProfile(c, rec.CLI); err != nil {
-		return Record{}, err
-	}
+	syncProfileOnce(c, rec.CLI, o.Note)
 	login, err := loginEnv(rec.CLI, os.Stderr)
 	if err != nil {
 		return Record{}, err
@@ -126,5 +127,67 @@ func syncExtra(root string) (files map[string]ExtraFile, warnings []string) {
 	return files, warnings
 }
 
-// syncProfile syncs the CLI's Agent Profile to the Machine.
-func syncProfile(c remote.Conn, cli string) error { return nil } // Task 13
+// profileSynced remembers Machine+CLI pairs synced by this process.
+var profileSynced sync.Map
+
+// syncProfileOnce runs syncProfile once per Machine per CLI per process. A
+// failure is a warning, never fatal, and is retried at the next start.
+func syncProfileOnce(c remote.Conn, cli string, warn func(string)) {
+	if _, done := profileSynced.Load(c.Name + "\x00" + cli); done {
+		return
+	}
+	g, _ := config.LoadGlobal()
+	if err := syncProfile(c, cli, g.Sync.MCP); err != nil {
+		if warn != nil {
+			warn("warning: Agent Profile not synced to " + c.Name + ": " + err.Error())
+		}
+		return
+	}
+	profileSynced.Store(c.Name+"\x00"+cli, true)
+}
+
+// syncProfile sends the CLI's Agent Profile (a tar on ssh stdin) and, for
+// Claude, its user-scope MCP servers to the Machine. Servers with env or
+// headers go only when named in mcpOptIn. Nothing is deleted remotely.
+func syncProfile(c remote.Conn, cli string, mcpOptIn []string) error {
+	a, err := adapter.Get(cli)
+	if err != nil {
+		return err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	var tarball bytes.Buffer
+	if err := adapter.PackProfile(home, a.Profile(), &tarball); err != nil {
+		return err
+	}
+	if _, err := c.Run(&tarball, remote.HelperPath, "helper", "profile"); err != nil {
+		return err
+	}
+	if cli != "claude" {
+		return nil
+	}
+	all, err := adapter.ReadClaudeMCP()
+	if err != nil {
+		return err
+	}
+	send := map[string]json.RawMessage{}
+	for name, raw := range all {
+		var s struct{ Env, Headers json.RawMessage }
+		json.Unmarshal(raw, &s)
+		secret := len(s.Env) > 0 && string(s.Env) != "null" || len(s.Headers) > 0 && string(s.Headers) != "null"
+		if !secret || slices.Contains(mcpOptIn, name) {
+			send[name] = raw
+		}
+	}
+	if len(send) == 0 {
+		return nil
+	}
+	in, err := json.Marshal(send)
+	if err != nil {
+		return err
+	}
+	_, err = c.Run(bytes.NewReader(in), remote.HelperPath, "helper", "mcp", "claude")
+	return err
+}

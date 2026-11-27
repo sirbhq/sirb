@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/sirbhq/sirb/internal/adapter"
 	"github.com/sirbhq/sirb/internal/config"
 	"github.com/sirbhq/sirb/internal/helper"
 	"github.com/spf13/cobra"
@@ -53,6 +54,22 @@ func init() {
 		}
 		return writeJSON(cmd, rec)
 	})
+	h.AddCommand(&cobra.Command{Use: "profile", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		return adapter.UnpackProfile(home, cmd.InOrStdin())
+	}})
+	mcp := &cobra.Command{Use: "mcp"}
+	mcp.AddCommand(&cobra.Command{Use: "claude", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		var servers map[string]json.RawMessage
+		if err := json.NewDecoder(cmd.InOrStdin()).Decode(&servers); err != nil {
+			return err
+		}
+		return adapter.MergeClaudeMCP(servers)
+	}})
+	h.AddCommand(mcp)
 	verb("status", 0, func(cmd *cobra.Command, hp *helper.Helper, _ []string) error {
 		st, err := hp.Status()
 		if err != nil {
