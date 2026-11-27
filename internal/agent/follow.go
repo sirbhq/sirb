@@ -247,10 +247,14 @@ func (f *Follower) apply(c *tmux.Client, m config.Machine, r Record, st RemoteSt
 	if a == nil {
 		return nil // not on the Machine (yet): nothing to follow
 	}
+	// Everything in a is the Machine's word: cleaned before it is stored.
 	err := follow(r, func(cur *Record) func() error {
-		cur.SubAgents, cur.Detected = a.SubAgents, a.Detected
+		cur.SubAgents, cur.Detected = max(a.SubAgents, 0), cleanText(a.Detected, 32)
 		if !cur.TitleSet {
-			cur.Title = a.Title
+			cur.Title = cleanTitle(a.Title)
+		}
+		if !remoteState(a.State) {
+			return nil
 		}
 		return transition(cur, a.State)
 	})
@@ -294,6 +298,25 @@ func (f *Follower) apply(c *tmux.Client, m config.Machine, r Record, st RemoteSt
 		serr = c.Kill(r.PaneID)
 	}
 	return errors.Join(err, serr)
+}
+
+// remoteState reports whether a Machine may report s: a known State, not
+// lost (only the laptop decides that).
+func remoteState(s State) bool {
+	switch s {
+	case Blocked, Working, Done, Idle, Stopped:
+		return true
+	}
+	return false
+}
+
+// checkWorktree refuses a Worktree path from a Helper's start reply that is
+// empty, relative or holds control characters.
+func checkWorktree(m config.Machine, wt string) error {
+	if wt == "" || !filepath.IsAbs(wt) || noControl(wt) != wt {
+		return fmt.Errorf("machine %s: helper start: bad Worktree %q", m.Name, wt)
+	}
+	return nil
 }
 
 // conn dials the Machine a remote record runs on.

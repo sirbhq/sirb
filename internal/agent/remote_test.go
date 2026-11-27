@@ -292,3 +292,24 @@ func TestRemoveRunningRemoteKeepsWork(t *testing.T) {
 		t.Fatalf("remote copy survived: %s", out)
 	}
 }
+
+// A Helper reply with an empty or relative Worktree is a bad reply: the
+// start fails and the Helper's copy is removed.
+func TestNewOnMachineRefusesBadWorktree(t *testing.T) {
+	for _, wt := range []string{"", "rel/w"} {
+		e := newEnv(t)
+		fake := filepath.Join(t.TempDir(), "sirb")
+		writeFile(t, fake, "#!/bin/sh\ncase \"$2\" in start) echo '{\"Worktree\":\""+wt+"\"}';; rm) touch \"$HOME/rm-ran\";; esac\n", 0o755)
+		home := onMachine(t, fake)
+		_, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "fix it", On: "homebox", Tmux: e.tm, SirbPath: sirbBin})
+		if err == nil || !strings.Contains(err.Error(), "bad Worktree") {
+			t.Fatalf("Worktree %q: err = %v", wt, err)
+		}
+		if _, err := os.Stat(filepath.Join(home, "rm-ran")); err != nil {
+			t.Fatalf("Worktree %q: helper rm not run", wt)
+		}
+		if recs, _ := List(); len(recs) != 0 {
+			t.Fatalf("records %+v", recs)
+		}
+	}
+}

@@ -31,12 +31,7 @@ var shells = map[string]bool{"sh": true, "bash": true, "zsh": true, "fish": true
 // Agent CLI's own name. Leading status glyphs and spinners are dropped and
 // the rest cut to maxTitle runes.
 func cleanTitle(s string) string {
-	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, s)
+	s = noControl(s)
 	s = strings.TrimLeftFunc(s, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.Is(unicode.So, r) || (r >= 0x2800 && r <= 0x28ff) || r == '*' || r == '·'
 	})
@@ -84,4 +79,24 @@ func (w *Watcher) title(r Record, pane string, change func(func(*Record) func() 
 		}
 		return nil
 	})
+}
+
+// noControl drops control characters, ESC included.
+func noControl(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// cleanText is s from another Machine, safe to store and show: no control
+// characters, at most n runes.
+func cleanText(s string, n int) string {
+	s = noControl(s)
+	if r := []rune(s); len(r) > n {
+		s = string(r[:n])
+	}
+	return s
 }

@@ -326,3 +326,20 @@ func TestFollowerRemovesOldCopy(t *testing.T) {
 		t.Fatalf("record = %+v", got)
 	}
 }
+
+// A Machine's status is untrusted: control characters (ESC) never reach the
+// record, and an unknown State is ignored.
+func TestFollowCleansRemoteStrings(t *testing.T) {
+	e, f, rec, _, _, _ := followEnv(t)
+	f.Poll = func(config.Machine) (RemoteStatus, error) {
+		return RemoteStatus{Agents: []RemoteAgent{{ID: rec.ID(), State: "\x1b[2Jpwned", SubAgents: -3,
+			Title: "\x1b]52;c;ZXZpbA==\x07fixing " + strings.Repeat("x", 100), Detected: "claude\x1b[31m"}}}, nil
+	}
+	if got := stateAt(t, e, f, rec.ID(), time.Unix(1_000_000, 0)); got != Working {
+		t.Fatalf("state = %q", got)
+	}
+	got, _ := Load(rec.ID())
+	if strings.ContainsAny(got.Title+got.Detected, "\x1b\x07") || len([]rune(got.Title)) > maxTitle || got.SubAgents != 0 {
+		t.Fatalf("record = %+v", got)
+	}
+}

@@ -75,7 +75,7 @@ func startRemote(o StartOpts, m config.Machine, ws workspace.Workspace, rec Reco
 	var r Record
 	if err = json.Unmarshal([]byte(out), &r); err != nil {
 		err = fmt.Errorf("machine %s: helper start: %w", m.Name, err)
-	} else {
+	} else if err = checkWorktree(m, r.Worktree); err == nil {
 		rec.Worktree = r.Worktree
 		rec, err = Launch(o.Tmux, rec, o.SirbPath, nil)
 	}

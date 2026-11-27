@@ -262,8 +262,11 @@ func restartRemote(m config.Machine, rec Record, task, start, old string, files 
 		return "", false, nil, err
 	}
 	var r Record
-	if err := json.Unmarshal([]byte(out), &r); err != nil || r.Worktree == "" {
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
 		return "", false, nil, errors.Join(fmt.Errorf("machine %s: helper start: %v", m.Name, err), undo())
+	}
+	if err := checkWorktree(m, r.Worktree); err != nil {
+		return "", false, nil, errors.Join(err, undo())
 	}
 	return r.Worktree, len(files) > 0 && r.Task == task, undo, nil
 }
