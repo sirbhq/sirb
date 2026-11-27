@@ -590,13 +590,22 @@ func Exec(id string) error {
 	}
 	env := mergeEnv(os.Environ(), extra)
 	argv := ad.Command(rec.Task, os.Getenv("SIRB_RESUME") == "1", pargs)
+	inDC := false
 	if hasDevcontainerConfig(rec.Worktree) {
-		if devcontainer(rec.Worktree) {
-			return execInContainer(rec, ad, argv, env, login, penv)
+		if inDC = devcontainer(rec.Worktree); !inDC {
+			fmt.Println("dev container found but devcontainer/docker is missing; running on the Machine")
 		}
-		fmt.Println("dev container found but devcontainer/docker is missing; running on the Machine")
+	}
+	if rec.Container != inDC {
+		if err := Update(rec.ID(), func(r *Record) { r.Container = inDC }); err != nil {
+			return err
+		}
+	}
+	if inDC {
+		return execInContainer(cfg, rec, ad, argv, env, login, penv)
 	}
 	runSetup(cfg, rec)
+
 	bin, err := findBinary(argv[0])
 	if err != nil && OnHelper() {
 		// After the login handoff, so a slow install can't use up its
@@ -698,25 +707,32 @@ func installCLI(ad adapter.Adapter, rec Record) (string, error) {
 	return "", err
 }
 
-// execInContainer starts the dev container and replaces this process with
-// `docker exec` of the CLI in it. Env values reach docker through its own
-// environment, never its arguments. Hooks can't reach sirb in the container,
-// so the record is marked Container and the screen is watched instead.
-func execInContainer(rec Record, ad adapter.Adapter, argv, env []string, login, penv map[string]string) error {
-	id, folder, err := devcontainerUp(rec)
+// execInContainer starts the dev container, runs setup and replaces this
+// process with `docker exec` of the CLI in it. Env values reach docker through
+// its own environment, never its arguments. Hooks can't reach sirb in the
+// container, so the record is marked Container (by Exec) and the screen is
+// watched instead.
+func execInContainer(cfg config.Workspace, rec Record, ad adapter.Adapter, argv, env []string, login, penv map[string]string) error {
+	up, err := devcontainerUp(rec)
 	if err == nil {
-		err = installInContainer(id, ad)
+		err = installInContainer(up, ad)
 	}
 	if err != nil {
 		fmt.Printf("%v; fix the dev container and run: sirb resume %s\n", err, rec.ID())
 		os.Exit(1)
 	}
-	if err := Update(rec.ID(), func(r *Record) { r.Container = true }); err != nil {
-		return err
+	if cfg.Setup != "" {
+		c := inContainer(up, cfg.Setup, true)
+		c.Stdout, c.Stderr, c.Stdin = os.Stdout, os.Stderr, os.Stdin
+		if err := c.Run(); err != nil {
+			msg, code := setupFailure(err)
+			fmt.Printf("%s; fix .sirb.toml and run: sirb resume %s\n", msg, rec.ID())
+			os.Exit(code)
+		}
 	}
 	docker, err := exec.LookPath("docker")
 	if err != nil {
 		return err
 	}
-	return syscall.Exec(docker, dockerExecArgs(id, folder, argv, login, penv), env)
+	return syscall.Exec(docker, dockerExecArgs(up.ContainerID, up.RemoteWorkspaceFolder, up.RemoteUser, argv, login, penv), env)
 }
