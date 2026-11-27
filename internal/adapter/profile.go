@@ -2,6 +2,8 @@ package adapter
 
 import (
 	"archive/tar"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,10 +24,20 @@ func (opencode) Profile() []string {
 	return []string{".config/opencode/AGENTS.md", ".config/opencode/agent", ".config/opencode/command"}
 }
 
-// PackProfile writes a tar of the paths (relative to home) that exist, as
-// regular files and directories only. Symlinks and anything whose real path
-// leaves home are skipped.
-func PackProfile(home string, paths []string, w io.Writer) error {
+// ProfileFile is one file of a profile manifest: its home-relative path,
+// sha256 (hex) and mode.
+type ProfileFile struct {
+	Path, SHA256 string
+	Mode         os.FileMode
+}
+
+// profileSkip are directories never sent: Claude rebuilds its plugin cache.
+var profileSkip = map[string]bool{".claude/plugins/cache": true}
+
+// walkProfile calls fn for each regular file under paths (relative to home)
+// that exists. .git directories, profileSkip, symlinks and anything whose
+// real path leaves home are skipped.
+func walkProfile(home string, paths []string, fn func(rel, path string, info fs.FileInfo) error) error {
 	realHome, err := filepath.EvalSymlinks(home)
 	if os.IsNotExist(err) {
 		return nil // no home, nothing to send
@@ -33,7 +45,6 @@ func PackProfile(home string, paths []string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	tw := tar.NewWriter(w)
 	for _, p := range paths {
 		root := filepath.Join(home, p)
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -43,7 +54,9 @@ func PackProfile(home string, paths []string, w io.Writer) error {
 				}
 				return err
 			}
-			if d.IsDir() && d.Name() == ".git" {
+			rel, _ := filepath.Rel(home, path)
+			rel = filepath.ToSlash(rel)
+			if d.IsDir() && (d.Name() == ".git" || profileSkip[rel]) {
 				return filepath.SkipDir
 			}
 			if !d.IsDir() && !d.Type().IsRegular() { // symlink, socket, ...
@@ -55,30 +68,93 @@ func PackProfile(home string, paths []string, w io.Writer) error {
 				}
 				return nil
 			}
+			if d.IsDir() {
+				return nil
+			}
 			info, err := d.Info()
 			if err != nil {
 				return err
 			}
-			rel, _ := filepath.Rel(home, path)
-			h, err := tar.FileInfoHeader(info, "")
-			if err != nil {
-				return err
-			}
-			h.Name, h.Uid, h.Gid, h.Uname, h.Gname = filepath.ToSlash(rel), 0, 0, "", ""
-			if err := tw.WriteHeader(h); err != nil || d.IsDir() {
-				return err
-			}
-			f, err := os.Open(path)
-			if err != nil {
-				return err
-			}
-			defer f.Close()
-			_, err = io.CopyN(tw, f, h.Size)
-			return err
+			return fn(rel, path, info)
 		})
 		if err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func fileSHA(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// ProfileManifest lists the files PackProfile would send for paths.
+func ProfileManifest(home string, paths []string) ([]ProfileFile, error) {
+	files := []ProfileFile{}
+	err := walkProfile(home, paths, func(rel, path string, info fs.FileInfo) error {
+		sum, err := fileSHA(path)
+		files = append(files, ProfileFile{Path: rel, SHA256: sum, Mode: info.Mode().Perm()})
+		return err
+	})
+	return files, err
+}
+
+// ProfileNeeds is the paths of files (a laptop's manifest) that home lacks
+// or holds with other content or mode. A path UnpackProfile would refuse is
+// an error.
+func ProfileNeeds(home string, files []ProfileFile) ([]string, error) {
+	prefixes := profilePrefixes()
+	need := []string{}
+	for _, f := range files {
+		if err := checkProfileName(prefixes, f.Path); err != nil {
+			return nil, err
+		}
+		p := filepath.Join(home, f.Path)
+		if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm() == f.Mode {
+			if sum, err := fileSHA(p); err == nil && sum == f.SHA256 {
+				continue
+			}
+		}
+		need = append(need, f.Path)
+	}
+	return need, nil
+}
+
+// PackProfile writes a tar of the regular files under paths (relative to
+// home) that exist, as walkProfile picks them; with only, just those.
+func PackProfile(home string, paths []string, only map[string]bool, w io.Writer) error {
+	tw := tar.NewWriter(w)
+	err := walkProfile(home, paths, func(rel, path string, info fs.FileInfo) error {
+		if only != nil && !only[rel] {
+			return nil
+		}
+		h, err := tar.FileInfoHeader(info, "")
+		if err != nil {
+			return err
+		}
+		h.Name, h.Uid, h.Gid, h.Uname, h.Gname = rel, 0, 0, "", ""
+		if err := tw.WriteHeader(h); err != nil {
+			return err
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		_, err = io.CopyN(tw, f, h.Size)
+		return err
+	})
+	if err != nil {
+		return err
 	}
 	return tw.Close()
 }
@@ -106,12 +182,8 @@ func UnpackProfile(home string, r io.Reader) error {
 			return err
 		}
 		name := strings.TrimSuffix(h.Name, "/")
-		ok := false
-		for _, p := range prefixes {
-			ok = ok || name == p || strings.HasPrefix(name, p+"/")
-		}
-		if name != filepath.Clean(name) || !filepath.IsLocal(name) || !ok {
-			return fmt.Errorf("profile: refusing %q", h.Name)
+		if err := checkProfileName(prefixes, name); err != nil {
+			return err
 		}
 		dst := filepath.Join(home, name)
 		switch h.Typeflag {
@@ -126,6 +198,19 @@ func UnpackProfile(home string, r io.Reader) error {
 			return err
 		}
 	}
+}
+
+// checkProfileName refuses a name that is not clean, relative and local, or
+// not under one of prefixes.
+func checkProfileName(prefixes []string, name string) error {
+	ok := false
+	for _, p := range prefixes {
+		ok = ok || name == p || strings.HasPrefix(name, p+"/")
+	}
+	if name != filepath.Clean(name) || !filepath.IsLocal(name) || !ok {
+		return fmt.Errorf("profile: refusing %q", name)
+	}
+	return nil
 }
 
 func writeAtomic(dst string, r io.Reader, mode os.FileMode) error {

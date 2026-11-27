@@ -54,13 +54,29 @@ func init() {
 		}
 		return writeJSON(cmd, rec)
 	})
-	h.AddCommand(&cobra.Command{Use: "profile", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	// profile reads a tar; with --manifest, a laptop's manifest, and prints
+	// the paths it needs sent.
+	var manifest bool
+	profile := &cobra.Command{Use: "profile", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return err
 		}
-		return adapter.UnpackProfile(home, cmd.InOrStdin())
-	}})
+		if !manifest {
+			return adapter.UnpackProfile(home, cmd.InOrStdin())
+		}
+		var files []adapter.ProfileFile
+		if err := json.NewDecoder(cmd.InOrStdin()).Decode(&files); err != nil {
+			return err
+		}
+		need, err := adapter.ProfileNeeds(home, files)
+		if err != nil {
+			return err
+		}
+		return writeJSON(cmd, need)
+	}}
+	profile.Flags().BoolVar(&manifest, "manifest", false, "read a manifest; print the paths to send")
+	h.AddCommand(profile)
 	mcp := &cobra.Command{Use: "mcp"}
 	mcp.AddCommand(&cobra.Command{Use: "claude", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		var servers map[string]json.RawMessage

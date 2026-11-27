@@ -157,9 +157,11 @@ func syncProfileOnce(c remote.Conn, cli string, warn func(string)) {
 	st.done = true
 }
 
-// syncProfile sends the CLI's Agent Profile (a tar on ssh stdin) and, for
-// Claude, its user-scope MCP servers to the Machine. Servers with env or
-// headers go only when named in mcpOptIn. Nothing is deleted remotely.
+// syncProfile sends the CLI's Agent Profile and, for Claude, its user-scope
+// MCP servers to the Machine. A manifest (path, sha256, mode) goes first; only
+// the files the Helper says it lacks follow, as a tar on ssh stdin. Servers
+// with env or headers go only when named in mcpOptIn. Nothing is deleted
+// remotely.
 func syncProfile(c remote.Conn, cli string, mcpOptIn []string) error {
 	a, err := adapter.Get(cli)
 	if err != nil {
@@ -169,12 +171,34 @@ func syncProfile(c remote.Conn, cli string, mcpOptIn []string) error {
 	if err != nil {
 		return err
 	}
-	pr, pw := io.Pipe()
-	go func() { pw.CloseWithError(adapter.PackProfile(home, a.Profile(), pw)) }()
-	_, err = c.Run(pr, remote.HelperPath, "helper", "profile")
-	pr.Close() // unblocks the packer if ssh stopped reading
+	files, err := adapter.ProfileManifest(home, a.Profile())
 	if err != nil {
 		return err
+	}
+	in, err := json.Marshal(files)
+	if err != nil {
+		return err
+	}
+	out, err := c.Run(bytes.NewReader(in), remote.HelperPath, "helper", "profile", "--manifest")
+	if err != nil {
+		return err
+	}
+	var need []string
+	if err := json.Unmarshal([]byte(out), &need); err != nil {
+		return fmt.Errorf("machine %s: helper profile: %w", c.Name, err)
+	}
+	if len(need) > 0 {
+		only := map[string]bool{}
+		for _, p := range need {
+			only[p] = true
+		}
+		pr, pw := io.Pipe()
+		go func() { pw.CloseWithError(adapter.PackProfile(home, a.Profile(), only, pw)) }()
+		_, err = c.Run(pr, remote.HelperPath, "helper", "profile")
+		pr.Close() // unblocks the packer if ssh stopped reading
+		if err != nil {
+			return err
+		}
 	}
 	if cli != "claude" {
 		return nil
@@ -187,8 +211,7 @@ func syncProfile(c remote.Conn, cli string, mcpOptIn []string) error {
 	if len(send) == 0 {
 		return nil
 	}
-	in, err := json.Marshal(send)
-	if err != nil {
+	if in, err = json.Marshal(send); err != nil {
 		return err
 	}
 	_, err = c.Run(bytes.NewReader(in), remote.HelperPath, "helper", "mcp", "claude")

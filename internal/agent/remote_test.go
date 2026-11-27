@@ -208,6 +208,7 @@ func TestProfileSynced(t *testing.T) {
 	lh := localHome(t)
 	put(t, filepath.Join(lh, ".claude/CLAUDE.md"), "be nice\n", 0o644)
 	put(t, filepath.Join(lh, ".claude/skills/x/SKILL.md"), "skill\n", 0o644)
+	put(t, filepath.Join(lh, ".claude/plugins/cache/big"), "rebuilt by claude\n", 0o644)
 	if _, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "fix it", On: "homebox", Tmux: e.tm, SirbPath: sirbBin}); err != nil {
 		t.Fatal(err)
 	}
@@ -215,6 +216,23 @@ func TestProfileSynced(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join(home, p)); err != nil || string(b) != want {
 			t.Errorf("remote %s = %q, %v", p, b, err)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude/plugins/cache/big")); err == nil {
+		t.Error("plugins/cache was sent")
+	}
+
+	// The next start (a new process) sends only what changed.
+	before, _ := os.Stat(filepath.Join(home, ".claude/CLAUDE.md"))
+	put(t, filepath.Join(lh, ".claude/skills/x/SKILL.md"), "skill v2\n", 0o644)
+	profileSynced = sync.Map{}
+	if _, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "fix it again", On: "homebox", Tmux: e.tm, SirbPath: sirbBin}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(home, ".claude/skills/x/SKILL.md")); string(b) != "skill v2\n" {
+		t.Errorf("changed skill = %q", b)
+	}
+	if after, _ := os.Stat(filepath.Join(home, ".claude/CLAUDE.md")); !os.SameFile(before, after) {
+		t.Error("unchanged CLAUDE.md was sent again")
 	}
 }
 

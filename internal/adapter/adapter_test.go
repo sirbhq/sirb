@@ -448,7 +448,7 @@ func TestPackProfileSkipsSymlinksOut(t *testing.T) {
 	os.Symlink(filepath.Join(out, "k"), filepath.Join(home, ".claude/skills/k"))
 	os.Symlink(out, filepath.Join(home, ".claude/agents"))
 	var b bytes.Buffer
-	if err := PackProfile(home, []string{".claude/CLAUDE.md", ".claude/skills", ".claude/agents", ".claude/nope"}, &b); err != nil {
+	if err := PackProfile(home, []string{".claude/CLAUDE.md", ".claude/skills", ".claude/agents", ".claude/nope"}, nil, &b); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(b.String(), "secret") {
@@ -509,7 +509,7 @@ func TestPackProfileSkipsGit(t *testing.T) {
 	os.WriteFile(filepath.Join(home, ".claude/plugins/p/.git/obj"), []byte("g"), 0o644)
 	os.WriteFile(filepath.Join(home, ".claude/plugins/p/a"), []byte("a"), 0o644)
 	var b bytes.Buffer
-	if err := PackProfile(home, []string{".claude/plugins"}, &b); err != nil {
+	if err := PackProfile(home, []string{".claude/plugins"}, nil, &b); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(b.String(), ".git") || !strings.Contains(b.String(), "plugins/p/a") {
@@ -546,5 +546,33 @@ func TestInstallCommands(t *testing.T) {
 		if a.Install() != c {
 			t.Errorf("%s: %q", n, a.Install())
 		}
+	}
+}
+
+// A manifest lists files only, skips the plugin cache; the Helper needs only
+// what it lacks or holds differently, and refuses a path outside a Profile.
+func TestProfileManifestAndNeeds(t *testing.T) {
+	home, dst := t.TempDir(), t.TempDir()
+	for p, body := range map[string]string{".claude/CLAUDE.md": "a", ".claude/plugins/p/x": "x", ".claude/plugins/cache/c": "c"} {
+		os.MkdirAll(filepath.Dir(filepath.Join(home, p)), 0o755)
+		os.WriteFile(filepath.Join(home, p), []byte(body), 0o644)
+	}
+	files, err := ProfileManifest(home, []string{".claude/CLAUDE.md", ".claude/plugins"})
+	if err != nil || len(files) != 2 {
+		t.Fatalf("manifest = %+v, %v", files, err)
+	}
+	os.MkdirAll(filepath.Join(dst, ".claude/plugins/p"), 0o755)
+	os.WriteFile(filepath.Join(dst, ".claude/CLAUDE.md"), []byte("a"), 0o644)
+	os.WriteFile(filepath.Join(dst, ".claude/plugins/p/x"), []byte("old"), 0o644)
+	need, err := ProfileNeeds(dst, files)
+	if err != nil || len(need) != 1 || need[0] != ".claude/plugins/p/x" {
+		t.Fatalf("need = %v, %v", need, err)
+	}
+	os.Chmod(filepath.Join(dst, ".claude/CLAUDE.md"), 0o600)
+	if need, _ := ProfileNeeds(dst, files); len(need) != 2 {
+		t.Fatalf("a mode change is not needed: %v", need)
+	}
+	if _, err := ProfileNeeds(dst, []ProfileFile{{Path: ".ssh/authorized_keys"}}); err == nil {
+		t.Fatal("a path outside the Profiles was accepted")
 	}
 }
