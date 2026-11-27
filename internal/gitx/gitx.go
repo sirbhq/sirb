@@ -234,6 +234,22 @@ func commitRef(dir, ref, tree, msg string, parents ...string) (string, error) {
 	return sha, nil
 }
 
+// Refs maps each ref under patterns (for-each-ref patterns: a full name or a
+// prefix ending in /) to its SHA, in one git call.
+func Refs(dir string, patterns ...string) (map[string]string, error) {
+	s, err := out(dir, append([]string{"for-each-ref", "--format=%(refname) %(objectname)"}, patterns...)...)
+	if err != nil {
+		return nil, err
+	}
+	refs := map[string]string{}
+	for _, l := range strings.Split(s, "\n") {
+		if name, sha, ok := strings.Cut(l, " "); ok {
+			refs[name] = sha
+		}
+	}
+	return refs, nil
+}
+
 // DeleteRefs removes the Checkpoint and saved-session refs of agent from the
 // repo at dir. Missing refs are fine.
 func DeleteRefs(dir, agent string) error {

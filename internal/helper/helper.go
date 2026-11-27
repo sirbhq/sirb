@@ -186,11 +186,18 @@ func (h *Helper) Status() (Status, error) {
 	p := agent.NewProbe(h.Tmux)
 	p.DiffStat = nil // the laptop diffs its fetched Result Branch
 	st := Status{Machine: m, Agents: []AgentStatus{}}
+	refs := map[string]map[string]string{} // by bare repo: one git call each
 	for _, r := range recs {
 		row := p.BuildRow(r)
+		rr, ok := refs[r.Root]
+		if !ok {
+			rr, _ = gitx.Refs(r.Root, "refs/heads/sirb/", "refs/sirb/checkpoints/", "refs/sirb/sessions/")
+			refs[r.Root] = rr
+		}
 		st.Agents = append(st.Agents, AgentStatus{
 			ID: r.ID(), State: r.State, Detected: r.Detected, Title: r.Title, SubAgents: r.SubAgents,
 			CPU: row.CPU, MemMB: row.Mem, Tokens: row.Tokens,
+			Head: rr["refs/heads/"+r.Branch], Checkpoint: rr["refs/sirb/checkpoints/"+r.Name], Session: rr["refs/sirb/sessions/"+r.Name],
 		})
 	}
 	return st, nil

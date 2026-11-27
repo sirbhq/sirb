@@ -73,12 +73,43 @@ func TestFollowAppliesState(t *testing.T) {
 	if got, _ := Load(rec.ID()); got.Title != "t-blocked" {
 		t.Fatalf("title = %q", got.Title)
 	}
-	if len(*sent) != 1 || *fetches != 1 {
+	if len(*sent) != 1 || *fetches != 0 { // no ref moved: nothing to fetch
 		t.Fatalf("sends = %v, fetches = %d", *sent, *fetches)
 	}
 	st, at, ok := MachineStatus("homebox")
 	if !ok || !at.Equal(t0.Add(5*time.Second)) || len(st.Agents) != 1 {
 		t.Fatalf("cache = %+v %v %v", st, at, ok)
+	}
+}
+
+// A commit that lands after done was reported (or a done→working→done
+// inside one poll) moves a ref: each move is fetched, and a failed fetch is
+// retried on the next poll.
+func TestFollowFetchesOnRefChange(t *testing.T) {
+	e, f, rec, _, _, _ := followEnv(t)
+	head := "aaaa"
+	f.Poll = func(config.Machine) (RemoteStatus, error) {
+		return RemoteStatus{Agents: []RemoteAgent{{ID: rec.ID(), State: Done, Head: head}}}, nil
+	}
+	var fetches int
+	var fail error
+	f.Fetch = func(config.Machine, Record) error { fetches++; return fail }
+	t0 := time.Unix(1_000_000, 0)
+	step := func(i int) { f.Follow(e.tm, t0.Add(time.Duration(i)*5*time.Second)) }
+	step(0) // first sight: the laptop has no such ref yet
+	step(1) // unchanged
+	head = "bbbb"
+	step(2) // the commit after done
+	if fetches != 2 {
+		t.Fatalf("fetches = %d, want 2", fetches)
+	}
+	head, fail = "cccc", errors.New("offline")
+	step(3)
+	fail = nil
+	step(4) // retried
+	step(5)
+	if fetches != 4 {
+		t.Fatalf("fetches = %d, want 4", fetches)
 	}
 }
 

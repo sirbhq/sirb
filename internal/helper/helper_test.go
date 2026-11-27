@@ -126,7 +126,7 @@ func TestHelperStartRunsAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(st.Agents) != 1 || st.Agents[0].ID != "ws/a" || st.Agents[0].State != agent.Working {
+	if len(st.Agents) != 1 || st.Agents[0].ID != "ws/a" || st.Agents[0].State != agent.Working || st.Agents[0].Head != base {
 		t.Fatalf("status = %+v", st)
 	}
 	if _, err := h.Start(req); err == nil {

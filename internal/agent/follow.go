@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sirbhq/sirb/internal/config"
+	"github.com/sirbhq/sirb/internal/gitx"
 	"github.com/sirbhq/sirb/internal/remote"
 	"github.com/sirbhq/sirb/internal/tmux"
 	"github.com/sirbhq/sirb/internal/usage"
@@ -24,6 +25,8 @@ type RemoteAgent struct {
 	CPU             float64
 	MemMB           int
 	Tokens          *usage.Tokens
+	// SHAs of its Branch, Checkpoint and saved-session refs ("" when none).
+	Head, Checkpoint, Session string
 }
 
 // RemoteStatus is what `sirb helper status` prints (helper.Status). It lives
@@ -35,9 +38,8 @@ type RemoteStatus struct {
 }
 
 const (
-	pollEvery  = 3 * time.Second
-	lostAfter  = 60 * time.Second
-	fetchEvery = 5 * time.Minute
+	pollEvery = 3 * time.Second
+	lostAfter = 60 * time.Second
 	// pollTimeout bounds one `helper status`, so a hung ssh never stalls
 	// following.
 	pollTimeout = 15 * time.Second
@@ -52,7 +54,7 @@ type Follower struct {
 
 	polled    map[string]time.Time // last poll per Machine
 	failSince map[string]time.Time // first failed poll since the last answer
-	fetched   map[string]time.Time // last fetch per Agent
+	have      map[string][3]string // per Agent: Branch, Checkpoint, session SHAs last fetched
 }
 
 func pollSSH(m config.Machine) (RemoteStatus, error) { return pollWithin(m, pollTimeout) }
@@ -125,12 +127,13 @@ func MachineStatus(name string) (RemoteStatus, time.Time, bool) {
 
 // Follow polls, at most every 3s, each Machine with non-stopped remote
 // Agents. An answer sets each Agent's State, SubAgents, Detected and Title,
-// fetches its results on done/blocked and every 5 min, and respawns a dead
-// local attach pane. 60s unanswered, counted from the first failed poll,
+// fetches its results whenever its Branch, Checkpoint or session SHA differs
+// from what was last fetched (a failed fetch is retried next poll), and
+// respawns a dead local attach pane. 60s unanswered, counted from the first failed poll,
 // makes them lost.
 func (f *Follower) Follow(c *tmux.Client, now time.Time) error {
 	if f.polled == nil {
-		f.polled, f.failSince, f.fetched = map[string]time.Time{}, map[string]time.Time{}, map[string]time.Time{}
+		f.polled, f.failSince, f.have = map[string]time.Time{}, map[string]time.Time{}, map[string][3]string{}
 	}
 	if f.Poll == nil {
 		f.Poll = pollSSH
@@ -251,13 +254,18 @@ func (f *Follower) apply(c *tmux.Client, m config.Machine, r Record, st RemoteSt
 		}
 		return transition(cur, a.State)
 	})
-	last, seen := f.fetched[r.ID()]
-	if !seen {
-		f.fetched[r.ID()] = now
+	have, seen := f.have[r.ID()]
+	if !seen { // first sight: what the laptop already has
+		local, _ := gitx.Refs(r.Root, "refs/heads/"+r.Branch, "refs/sirb/checkpoints/"+r.Name, "refs/sirb/sessions/"+r.Name)
+		have = [3]string{local["refs/heads/"+r.Branch], local["refs/sirb/checkpoints/"+r.Name], local["refs/sirb/sessions/"+r.Name]}
+		f.have[r.ID()] = have
 	}
-	if (a.State != r.State && (a.State == Done || a.State == Blocked)) || (seen && now.Sub(last) >= fetchEvery) {
-		f.fetched[r.ID()] = now
-		err = errors.Join(err, f.Fetch(m, r))
+	if want := [3]string{a.Head, a.Checkpoint, a.Session}; want != have {
+		ferr := f.Fetch(m, r)
+		if ferr == nil {
+			f.have[r.ID()] = want
+		}
+		err = errors.Join(err, ferr)
 	}
 	if a.State == Stopped {
 		return err
