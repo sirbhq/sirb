@@ -45,7 +45,7 @@ func TestRunErrorNamesMachine(t *testing.T) {
 
 func TestArgsOptions(t *testing.T) {
 	args := strings.Join(conn().Args(true, "x"), " ")
-	for _, w := range []string{"BatchMode=yes", "ServerAliveInterval=5", "ServerAliveCountMax=2", "-tt", "ControlPath=" + filepath.Join(config.Home(), "ssh") + "/%C", " -- me@host 'x'"} {
+	for _, w := range []string{"BatchMode=yes", "StrictHostKeyChecking=yes", "ServerAliveInterval=5", "ServerAliveCountMax=2", "-tt", "ControlPath=" + filepath.Join(config.Home(), "ssh") + "/%C", " -- me@host 'x'"} {
 		if !strings.Contains(args, w) {
 			t.Errorf("%q missing from %q", w, args)
 		}

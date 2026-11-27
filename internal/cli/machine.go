@@ -114,8 +114,11 @@ func checkMachine(cmd *cobra.Command, m config.Machine, helper string) (remote.I
 	}
 	c := remote.Dial(m)
 	info, err := remote.Probe(c)
+	if err != nil && strings.Contains(err.Error(), "Host key verification failed") {
+		return info, fmt.Errorf("%s's host key is not known; run \"ssh %s\" once to check and accept it, then try again", m.SSH, m.SSH)
+	}
 	if err != nil {
-		return info, fmt.Errorf("cannot reach %s: check that `ssh %s` logs in without a password prompt (and trusts the host key): %s", m.Name, m.SSH, firstLine(err))
+		return info, fmt.Errorf("cannot reach %s: check that `ssh %s` logs in without a password prompt: %s", m.Name, m.SSH, firstLine(err))
 	}
 	if miss := remote.Missing(info); len(miss) > 0 {
 		if info, err = offerInstall(cmd, c, info, miss); err != nil {

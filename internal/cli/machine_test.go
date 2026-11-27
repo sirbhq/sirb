@@ -78,6 +78,14 @@ func TestAddReportsWhatIsMissing(t *testing.T) {
 			t.Fatalf("%v %s", err, out)
 		}
 	}
+	// An unknown host key: one line saying how to accept it.
+	s := filepath.Join(t.TempDir(), "ssh")
+	os.WriteFile(s, []byte("#!/bin/sh\necho 'No ED25519 host key is known for h and you have requested strict checking.' >&2\necho 'Host key verification failed.' >&2\nexit 255\n"), 0o755)
+	t.Setenv("SIRB_SSH", s)
+	want := `me@h's host key is not known; run "ssh me@h" once to check and accept it, then try again`
+	if _, err := runErr(t, "machine", "add", "box", "--ssh", "me@h"); err == nil || err.Error() != want {
+		t.Fatalf("unknown host key: %v", err)
+	}
 	if n := machineCount(t); n != 0 {
 		t.Fatal("config written")
 	}

@@ -37,7 +37,7 @@ func opts() []string {
 		// A master gone stale after sleep or a Wi-Fi change fails in 10s.
 		"-o", "ServerAliveInterval=5",
 		"-o", "ServerAliveCountMax=2",
-		"-o", "StrictHostKeyChecking=accept-new",
+		"-o", "StrictHostKeyChecking=yes", // an unknown host key is an error, never trusted
 	}
 }
 
