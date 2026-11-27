@@ -43,6 +43,7 @@ func TestParseDevcontainerUp(t *testing.T) {
 
 // devcontainer on PATH but no docker: the note, a normal run, Container false.
 func TestDevcontainerPresentDockerMissingFallsBack(t *testing.T) {
+	t.Setenv("SIRB_HELPER", "1") // dev containers are for Owned Machines only
 	e := newEnv(t)
 	writeFile(t, filepath.Join(e.root, ".devcontainer.json"), `{"image":"alpine"}`, 0o644)
 	sh(t, e.root, "git", "add", ".")
@@ -75,6 +76,7 @@ func TestDevcontainerPresentDockerMissingFallsBack(t *testing.T) {
 }
 
 func TestDevcontainerMissingToolsFallsBack(t *testing.T) {
+	t.Setenv("SIRB_HELPER", "1") // dev containers are for Owned Machines only
 	e := newEnv(t)
 	writeFile(t, filepath.Join(e.root, ".devcontainer.json"), `{"image":"alpine"}`, 0o644)
 	sh(t, e.root, "git", "add", ".")
@@ -105,6 +107,7 @@ func TestDevcontainerEndToEnd(t *testing.T) {
 	if exec.CommandContext(ctx, "docker", "info").Run() != nil {
 		t.Skip("docker is not running")
 	}
+	t.Setenv("SIRB_HELPER", "1") // dev containers are for Owned Machines only
 	e := newEnv(t)
 	os.MkdirAll(filepath.Join(e.root, ".devcontainer"), 0o755)
 	writeFile(t, filepath.Join(e.root, ".devcontainer", "devcontainer.json"), `{"image":"alpine"}`, 0o644)
@@ -116,5 +119,30 @@ func TestDevcontainerEndToEnd(t *testing.T) {
 	e.waitCapture(t, r, "/etc/alpine-release")
 	if got, _ := Load(r.ID()); !got.Container {
 		t.Fatal("Container not saved")
+	}
+}
+
+// On the laptop a .devcontainer is ignored: the Agent runs as without one,
+// and the devcontainer CLI is never asked.
+func TestDevcontainerIgnoredOnLaptop(t *testing.T) {
+	e := newEnv(t)
+	writeFile(t, filepath.Join(e.root, ".devcontainer.json"), `{"image":"alpine"}`, 0o644)
+	sh(t, e.root, "git", "add", ".")
+	sh(t, e.root, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "dc")
+	bin := filepath.Join(t.TempDir(), "dcbin")
+	os.MkdirAll(bin, 0o755)
+	asked := filepath.Join(bin, "asked")
+	writeFile(t, filepath.Join(bin, "devcontainer"), "#!/bin/sh\ntouch '"+asked+"'\nexit 1\n", 0o755)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	r := e.start(t, "x")
+	out := e.waitCapture(t, r, "TOKENLEN")
+	if strings.Contains(out, "dev container") {
+		t.Fatalf("dev container note on the laptop:\n%s", out)
+	}
+	if _, err := os.Stat(asked); err == nil {
+		t.Fatal("devcontainer was run on the laptop")
+	}
+	if got, _ := Load(r.ID()); got.Container {
+		t.Fatal("Container set")
 	}
 }

@@ -329,8 +329,7 @@ func Launch(c *tmux.Client, r Record, sirb string, extraEnv map[string]string) (
 // for a shell tab) as the command, the pane tagged with the Agent. extraEnv adds to the env (Resume adds
 // SIRB_RESUME=1). The new PaneID is saved together with apply's change to the
 // record; an apply that returns false saves nothing, and the window is closed
-// again (errStale).
-// record. A failure after the window exists closes it again.
+// again (errStale). A failure after the window exists closes it again.
 func openWindow(c *tmux.Client, rec Record, sirb string, extraEnv map[string]string, apply func(*Record) bool) (string, error) {
 	tenv := map[string]string{"SIRB_AGENT": rec.ID(), "SIRB_BIN": sirb}
 	for _, k := range []string{"SIRB_HOME", "SIRB_KEYCHAIN_SERVICE", "SIRB_TMUX_SOCKET", "SIRB_HELPER", "SIRB_SSH", "XDG_CONFIG_HOME", "PATH"} {
@@ -591,7 +590,9 @@ func Exec(id string) error {
 	env := mergeEnv(os.Environ(), extra)
 	argv := ad.Command(rec.Task, os.Getenv("SIRB_RESUME") == "1", pargs)
 	inDC := false
-	if hasDevcontainerConfig(rec.Worktree) {
+	// Only on an Owned Machine: on the laptop .devcontainer is ignored, and
+	// the Agent runs with the user's own CLI logins and Profile.
+	if OnHelper() && hasDevcontainerConfig(rec.Worktree) {
 		if inDC = devcontainer(rec.Worktree); !inDC {
 			fmt.Println("dev container found but devcontainer/docker is missing; running on the Machine")
 		}
