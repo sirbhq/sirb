@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -127,13 +128,23 @@ func syncExtra(root string) (files map[string]ExtraFile, warnings []string) {
 	return files, warnings
 }
 
-// profileSynced remembers Machine+CLI pairs synced by this process.
+// profileSynced maps Machine+CLI to *profileState, for this process.
 var profileSynced sync.Map
 
-// syncProfileOnce runs syncProfile once per Machine per CLI per process. A
-// failure is a warning, never fatal, and is retried at the next start.
+type profileState struct {
+	mu   sync.Mutex
+	done bool
+}
+
+// syncProfileOnce runs syncProfile once per Machine per CLI per process;
+// concurrent callers wait for the first. A failure is a warning, never
+// fatal, and is retried at the next start.
 func syncProfileOnce(c remote.Conn, cli string, warn func(string)) {
-	if _, done := profileSynced.Load(c.Name + "\x00" + cli); done {
+	v, _ := profileSynced.LoadOrStore(c.Name+"\x00"+cli, &profileState{})
+	st := v.(*profileState)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.done {
 		return
 	}
 	g, _ := config.LoadGlobal()
@@ -143,7 +154,7 @@ func syncProfileOnce(c remote.Conn, cli string, warn func(string)) {
 		}
 		return
 	}
-	profileSynced.Store(c.Name+"\x00"+cli, true)
+	st.done = true
 }
 
 // syncProfile sends the CLI's Agent Profile (a tar on ssh stdin) and, for
@@ -158,11 +169,11 @@ func syncProfile(c remote.Conn, cli string, mcpOptIn []string) error {
 	if err != nil {
 		return err
 	}
-	var tarball bytes.Buffer
-	if err := adapter.PackProfile(home, a.Profile(), &tarball); err != nil {
-		return err
-	}
-	if _, err := c.Run(&tarball, remote.HelperPath, "helper", "profile"); err != nil {
+	pr, pw := io.Pipe()
+	go func() { pw.CloseWithError(adapter.PackProfile(home, a.Profile(), pw)) }()
+	_, err = c.Run(pr, remote.HelperPath, "helper", "profile")
+	pr.Close() // unblocks the packer if ssh stopped reading
+	if err != nil {
 		return err
 	}
 	if cli != "claude" {
@@ -172,15 +183,7 @@ func syncProfile(c remote.Conn, cli string, mcpOptIn []string) error {
 	if err != nil {
 		return err
 	}
-	send := map[string]json.RawMessage{}
-	for name, raw := range all {
-		var s struct{ Env, Headers json.RawMessage }
-		json.Unmarshal(raw, &s)
-		secret := len(s.Env) > 0 && string(s.Env) != "null" || len(s.Headers) > 0 && string(s.Headers) != "null"
-		if !secret || slices.Contains(mcpOptIn, name) {
-			send[name] = raw
-		}
-	}
+	send := mcpToSend(all, mcpOptIn)
 	if len(send) == 0 {
 		return nil
 	}
@@ -190,4 +193,18 @@ func syncProfile(c remote.Conn, cli string, mcpOptIn []string) error {
 	}
 	_, err = c.Run(bytes.NewReader(in), remote.HelperPath, "helper", "mcp", "claude")
 	return err
+}
+
+// mcpToSend picks the servers to send: those without secrets, plus the
+// opted-in. Unparseable, or any env/headers key (even empty), counts as secret.
+func mcpToSend(all map[string]json.RawMessage, optIn []string) map[string]json.RawMessage {
+	send := map[string]json.RawMessage{}
+	for name, raw := range all {
+		var s struct{ Env, Headers json.RawMessage }
+		secret := json.Unmarshal(raw, &s) != nil || len(s.Env) > 0 && string(s.Env) != "null" || len(s.Headers) > 0 && string(s.Headers) != "null"
+		if !secret || slices.Contains(optIn, name) {
+			send[name] = raw
+		}
+	}
+	return send
 }

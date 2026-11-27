@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 func (claude) Profile() []string {
@@ -42,11 +43,17 @@ func PackProfile(home string, paths []string, w io.Writer) error {
 				}
 				return err
 			}
+			if d.IsDir() && d.Name() == ".git" {
+				return filepath.SkipDir
+			}
 			if !d.IsDir() && !d.Type().IsRegular() { // symlink, socket, ...
 				return nil
 			}
 			if real, err := filepath.EvalSymlinks(path); err != nil || !strings.HasPrefix(real, realHome+string(filepath.Separator)) {
-				return filepath.SkipDir // a symlinked parent leaves home
+				if d.IsDir() {
+					return filepath.SkipDir // a symlinked parent leaves home
+				}
+				return nil
 			}
 			info, err := d.Info()
 			if err != nil {
@@ -165,7 +172,38 @@ func ReadClaudeMCP() (map[string]json.RawMessage, error) {
 // ones and keeping every other key. Written atomically, as trustClaude does.
 // ponytail: MCP sync for Claude only; codex/gemini/opencode MCP when someone asks.
 func MergeClaudeMCP(servers map[string]json.RawMessage) error {
-	path := claudeConfig()
+	return updateJSONFile(claudeConfig(), func(top map[string]json.RawMessage) error {
+		cur := map[string]json.RawMessage{}
+		if raw, ok := top["mcpServers"]; ok {
+			if err := json.Unmarshal(raw, &cur); err != nil {
+				return err
+			}
+		}
+		for k, v := range servers {
+			cur[k] = v
+		}
+		raw, err := json.Marshal(cur)
+		top["mcpServers"] = raw
+		return err
+	})
+}
+
+// updateJSONFile read-modify-writes the JSON object at path under an flock
+// on path+".lock", through a temp file in the same dir and a rename. The
+// result is always 0600: it may hold MCP secrets.
+func updateJSONFile(path string, edit func(map[string]json.RawMessage) error) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
 	b, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		b, err = []byte("{}"), nil
@@ -177,36 +215,29 @@ func MergeClaudeMCP(servers map[string]json.RawMessage) error {
 	if err := json.Unmarshal(b, &top); err != nil {
 		return err
 	}
-	cur := map[string]json.RawMessage{}
-	if raw, ok := top["mcpServers"]; ok {
-		if err := json.Unmarshal(raw, &cur); err != nil {
-			return err
-		}
+	if top == nil {
+		top = map[string]json.RawMessage{}
 	}
-	for k, v := range servers {
-		cur[k] = v
-	}
-	if top["mcpServers"], err = json.Marshal(cur); err != nil {
+	if err := edit(top); err != nil {
 		return err
 	}
 	out, err := json.MarshalIndent(top, "", "  ")
 	if err != nil {
 		return err
 	}
-	mode := os.FileMode(0o600)
-	if fi, err := os.Stat(path); err == nil {
-		mode = fi.Mode().Perm()
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	tmp, err := os.CreateTemp(dir, ".claude-*.tmp") // 0600
+	if err != nil {
 		return err
 	}
-	tmp := path + ".sirb-tmp"
-	if err := os.WriteFile(tmp, append(out, '\n'), mode); err != nil {
-		return err
+	_, err = tmp.Write(append(out, '\n'))
+	if e := tmp.Close(); err == nil {
+		err = e
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
 	}
-	return nil
+	if err != nil {
+		os.Remove(tmp.Name())
+	}
+	return err
 }

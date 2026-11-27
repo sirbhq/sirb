@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/BurntSushi/toml"
@@ -462,5 +463,56 @@ func TestPackProfileSkipsSymlinksOut(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(dst, ".claude/skills/k")); err == nil {
 		t.Fatal("symlink copied")
+	}
+}
+
+func TestClaudeJSONConcurrentWriters(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	path := filepath.Join(cfg, ".claude.json")
+	os.WriteFile(path, []byte(`{"keep":1}`), 0o644)
+	const n = 20
+	var wg sync.WaitGroup
+	errs := make(chan error, 2*n)
+	for i := 0; i < n; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			errs <- MergeClaudeMCP(map[string]json.RawMessage{"s" + strconv.Itoa(i): json.RawMessage(`{"env":{"K":"v"}}`)})
+		}()
+		go func() { defer wg.Done(); errs <- trustClaude("/wt/" + strconv.Itoa(i)) }()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, _ := os.ReadFile(path)
+	var top struct {
+		Keep       int
+		McpServers map[string]any `json:"mcpServers"`
+		Projects   map[string]map[string]any
+	}
+	if err := json.Unmarshal(b, &top); err != nil || top.Keep != 1 || len(top.McpServers) != n || len(top.Projects) != n {
+		t.Fatalf("file broken: %v keep=%d servers=%d projects=%d", err, top.Keep, len(top.McpServers), len(top.Projects))
+	}
+	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v", fi.Mode())
+	}
+}
+
+func TestPackProfileSkipsGit(t *testing.T) {
+	home := t.TempDir()
+	os.MkdirAll(filepath.Join(home, ".claude/plugins/p/.git"), 0o755)
+	os.WriteFile(filepath.Join(home, ".claude/plugins/p/.git/obj"), []byte("g"), 0o644)
+	os.WriteFile(filepath.Join(home, ".claude/plugins/p/a"), []byte("a"), 0o644)
+	var b bytes.Buffer
+	if err := PackProfile(home, []string{".claude/plugins"}, &b); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(b.String(), ".git") || !strings.Contains(b.String(), "plugins/p/a") {
+		t.Fatal("wrong contents")
 	}
 }

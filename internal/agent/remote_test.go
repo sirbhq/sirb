@@ -259,3 +259,14 @@ func TestMCPSecretsOptIn(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPToSendTreatsOddConfigsAsSecret(t *testing.T) {
+	all := map[string]json.RawMessage{
+		"ok": json.RawMessage(`{"command":"x"}`), "empty": json.RawMessage(`{"env":{}}`),
+		"bad": json.RawMessage(`"not an object"`), "opted": json.RawMessage(`"junk"`),
+	}
+	got := mcpToSend(all, []string{"opted"})
+	if len(got) != 2 || got["ok"] == nil || got["opted"] == nil {
+		t.Fatalf("sent %v", got)
+	}
+}
