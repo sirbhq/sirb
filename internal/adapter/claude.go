@@ -131,7 +131,7 @@ func trustClaude(worktree string) error {
 		}
 		p := projects[worktree]
 		if string(p["hasTrustDialogAccepted"]) == "true" {
-			return nil
+			return errNoChange
 		}
 		if p == nil {
 			p = map[string]json.RawMessage{}

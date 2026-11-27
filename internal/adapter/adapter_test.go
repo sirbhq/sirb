@@ -516,3 +516,20 @@ func TestPackProfileSkipsGit(t *testing.T) {
 		t.Fatal("wrong contents")
 	}
 }
+
+func TestTrustClaudeAlreadyTrustedDoesNotRewrite(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	path := filepath.Join(cfg, ".claude.json")
+	if err := trustClaude("/wt/a"); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.Stat(path)
+	if err := trustClaude("/wt/a"); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.Stat(path)
+	if !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
+		t.Fatal("file was rewritten")
+	}
+}

@@ -188,6 +188,9 @@ func MergeClaudeMCP(servers map[string]json.RawMessage) error {
 	})
 }
 
+// errNoChange is returned by an edit that left top as it was.
+var errNoChange = errors.New("no change")
+
 // updateJSONFile read-modify-writes the JSON object at path under an flock
 // on path+".lock", through a temp file in the same dir and a rename. The
 // result is always 0600: it may hold MCP secrets.
@@ -219,6 +222,9 @@ func updateJSONFile(path string, edit func(map[string]json.RawMessage) error) er
 		top = map[string]json.RawMessage{}
 	}
 	if err := edit(top); err != nil {
+		if errors.Is(err, errNoChange) {
+			return nil // leave the file untouched
+		}
 		return err
 	}
 	out, err := json.MarshalIndent(top, "", "  ")
