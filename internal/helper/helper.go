@@ -32,6 +32,7 @@ type StartReq struct {
 	// fresh with agent.RestartNote added to its Task.
 	Start, OldWorktree string
 	Session            map[string][]byte
+	Extra              map[string]agent.ExtraFile // Extra Files, by Worktree-relative path
 }
 
 // AgentStatus is one Agent as `sirb helper status` reports it.
@@ -110,6 +111,9 @@ func (h *Helper) Start(req StartReq) (agent.Record, error) {
 	undo := func(err error) (agent.Record, error) {
 		return agent.Record{}, errors.Join(err, gitx.RemoveWorktree(root, rec.Worktree),
 			exec.Command("git", "-C", root, "branch", "-D", rec.Branch).Run())
+	}
+	if err := writeExtra(rec.Worktree, req.Extra); err != nil {
+		return undo(err)
 	}
 	if len(req.Session) > 0 {
 		home, err := os.UserHomeDir()
@@ -234,4 +238,25 @@ func (h *Helper) Attach(id string) error {
 	os.Unsetenv("TMUX")
 	return syscall.Exec(bin, []string{"tmux", "-L", h.Tmux.Socket, "-f", h.Tmux.ConfPath,
 		"attach-session", "-t", "=" + agent.HelperSession(rec)}, os.Environ())
+}
+
+// writeExtra writes Extra Files into the Worktree. A key must be relative,
+// clean and inside it.
+func writeExtra(worktree string, files map[string]agent.ExtraFile) error {
+	for rel, f := range files {
+		if rel == "" || filepath.IsAbs(rel) || filepath.Clean(rel) != rel || !filepath.IsLocal(rel) {
+			return fmt.Errorf("extra file %q is not a path inside the Worktree", rel)
+		}
+		dst := filepath.Join(worktree, rel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(dst, f.Data, f.Mode); err != nil {
+			return err
+		}
+		if err := os.Chmod(dst, f.Mode); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -236,8 +236,9 @@ func restartRemote(m config.Machine, rec Record, task, start, old string, files 
 	if err := remote.PushBase(c, rec.Root, rec.Workspace, rec.Name, start); err != nil {
 		return "", false, nil, err
 	}
-	if err := syncExtra(c, rec.Root, rec); err != nil {
-		return "", false, nil, err
+	extra, warns := syncExtra(rec.Root)
+	for _, w := range warns {
+		fmt.Fprintln(warn, w)
 	}
 	if err := syncProfile(c, rec.CLI); err != nil {
 		return "", false, nil, err
@@ -250,7 +251,7 @@ func restartRemote(m config.Machine, rec Record, task, start, old string, files 
 		task += RestartNote
 	}
 	in, err := json.Marshal(startReq{Workspace: rec.Workspace, Name: rec.Name, CLI: rec.CLI, Task: task,
-		Branch: rec.Branch, Base: rec.Base, Login: login, Start: start, OldWorktree: old, Session: files})
+		Branch: rec.Branch, Base: rec.Base, Login: login, Start: start, OldWorktree: old, Session: files, Extra: extra})
 	if err != nil {
 		return "", false, nil, err
 	}

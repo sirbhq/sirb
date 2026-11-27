@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/sirbhq/sirb/internal/config"
 	"github.com/sirbhq/sirb/internal/remote"
@@ -33,6 +34,7 @@ type startReq struct {
 	Resume                                   bool
 	Start, OldWorktree                       string
 	Session                                  map[string][]byte
+	Extra                                    map[string]ExtraFile
 }
 
 // startRemote starts rec on Machine m: the base goes over git, the Helper
@@ -46,8 +48,11 @@ func startRemote(o StartOpts, m config.Machine, ws workspace.Workspace, rec Reco
 	if err := remote.PushBase(c, ws.Root, ws.Name, rec.Name, rec.Base); err != nil {
 		return Record{}, err
 	}
-	if err := syncExtra(c, ws.Root, rec); err != nil {
-		return Record{}, err
+	extra, warns := syncExtra(ws.Root)
+	if o.Note != nil {
+		for _, w := range warns {
+			o.Note(w)
+		}
 	}
 	if err := syncProfile(c, rec.CLI); err != nil {
 		return Record{}, err
@@ -57,7 +62,7 @@ func startRemote(o StartOpts, m config.Machine, ws workspace.Workspace, rec Reco
 		return Record{}, err
 	}
 	in, err := json.Marshal(startReq{Workspace: ws.Name, Name: rec.Name, CLI: rec.CLI, Task: rec.Task,
-		Branch: rec.Branch, Base: rec.Base, Login: login})
+		Branch: rec.Branch, Base: rec.Base, Login: login, Extra: extra})
 	if err != nil {
 		return Record{}, err
 	}
@@ -79,8 +84,47 @@ func startRemote(o StartOpts, m config.Machine, ws workspace.Workspace, rec Reco
 	return rec, nil
 }
 
-// syncExtra copies the Workspace's extra_files to the remote Worktree.
-func syncExtra(c remote.Conn, root string, rec Record) error { return nil } // Task 12
+// maxExtraBytes caps the Extra Files sent to a Machine in total.
+const maxExtraBytes = 50 << 20
+
+// ExtraFile is one Extra File's content for the Helper to write.
+type ExtraFile struct {
+	Data []byte
+	Mode os.FileMode
+}
+
+// syncExtra reads the Workspace's extra_files. A missing, invalid or
+// over-the-cap file is a warning, never fatal.
+func syncExtra(root string) (files map[string]ExtraFile, warnings []string) {
+	cfg, err := config.LoadWorkspace(root)
+	if err != nil {
+		return nil, nil
+	}
+	total := 0
+	for _, f := range cfg.Sync.ExtraFiles {
+		abs, err := extraFileOK(root, f)
+		var data []byte
+		var info os.FileInfo
+		if err == nil {
+			if data, err = os.ReadFile(abs); err == nil {
+				info, err = os.Stat(abs)
+			}
+		}
+		if err == nil && total+len(data) > maxExtraBytes {
+			err = errors.New("over the 50 MB limit")
+		}
+		if err != nil {
+			warnings = append(warnings, "warning: not copying "+f+": "+err.Error())
+			continue
+		}
+		total += len(data)
+		if files == nil {
+			files = map[string]ExtraFile{}
+		}
+		files[filepath.Clean(f)] = ExtraFile{Data: data, Mode: info.Mode().Perm()}
+	}
+	return files, warnings
+}
 
 // syncProfile syncs the CLI's Agent Profile to the Machine.
 func syncProfile(c remote.Conn, cli string) error { return nil } // Task 13

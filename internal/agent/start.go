@@ -453,17 +453,35 @@ func setupFailure(err error) (msg string, code int) {
 	return fmt.Sprintf("setup failed (exit %d)", ee.ExitCode()), ee.ExitCode()
 }
 
-// copyExtra copies one extra_files path from root into the Worktree.
-func copyExtra(root, worktree, rel string) error {
+// extraFileOK checks one extra_files path: inside root and a regular file.
+// It returns the file's absolute path.
+func extraFileOK(root, rel string) (abs string, err error) {
 	clean := filepath.Clean(rel)
 	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-		return errors.New("path must be inside the Workspace")
+		return "", errors.New("path must be inside the Workspace")
 	}
-	src, err := os.Open(filepath.Join(root, clean))
+	abs = filepath.Join(root, clean)
+	info, err := os.Stat(abs)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", errors.New("file does not exist")
+	}
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return errors.New("file does not exist")
-		}
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("not a regular file")
+	}
+	return abs, nil
+}
+
+// copyExtra copies one extra_files path from root into the Worktree.
+func copyExtra(root, worktree, rel string) error {
+	abs, err := extraFileOK(root, rel)
+	if err != nil {
+		return err
+	}
+	src, err := os.Open(abs)
+	if err != nil {
 		return err
 	}
 	defer src.Close()
@@ -471,10 +489,7 @@ func copyExtra(root, worktree, rel string) error {
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() {
-		return errors.New("not a regular file")
-	}
-	dst := filepath.Join(worktree, clean)
+	dst := filepath.Join(worktree, filepath.Clean(rel))
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}

@@ -143,3 +143,30 @@ func TestNewOnMachineRollsBack(t *testing.T) {
 		check(t, e, home, err)
 	})
 }
+
+func TestExtraFilesReachRemoteWorktree(t *testing.T) {
+	e := newEnv(t)
+	onMachine(t, sirbBin)
+	writeFile(t, filepath.Join(e.root, ".sirb.toml"), "[sync]\nextra_files = [\".env.local\", \"../outside\"]\n", 0o644)
+	writeFile(t, filepath.Join(e.root, ".env.local"), "SECRET=1\n", 0o600)
+	var notes []string
+	r, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "fix it", On: "homebox", Tmux: e.tm, SirbPath: sirbBin,
+		Note: func(s string) { notes = append(notes, s) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(r.Worktree, ".env.local")
+	b, err := os.ReadFile(p)
+	if err != nil || string(b) != "SECRET=1\n" {
+		t.Fatalf("remote .env.local = %q, %v", b, err)
+	}
+	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v", fi.Mode())
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(r.Worktree), "outside")); err == nil {
+		t.Fatal("../outside was copied")
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "../outside") {
+		t.Fatalf("notes = %q", notes)
+	}
+}

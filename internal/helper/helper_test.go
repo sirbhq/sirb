@@ -254,3 +254,18 @@ func TestHelperNoNotifications(t *testing.T) {
 		t.Fatal("control: no notification off the helper")
 	}
 }
+
+func TestHelperStartRefusesEscapingExtra(t *testing.T) {
+	base := setup(t)
+	h := newHelper(t)
+	for _, k := range []string{"../x", "/abs", "a/../../x"} {
+		_, err := h.Start(StartReq{Workspace: "ws", Name: "a", CLI: "claude", Task: "t", Base: base,
+			Extra: map[string]agent.ExtraFile{k: {Data: []byte("x"), Mode: 0o600}}})
+		if err == nil {
+			t.Fatalf("key %q accepted", k)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(config.Home(), "w", "x")); err == nil {
+		t.Fatal("file escaped the Worktree")
+	}
+}
