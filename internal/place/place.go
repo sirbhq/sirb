@@ -36,7 +36,19 @@ func Choose(g config.Global, laptop Candidate, owned []Candidate) (name, note st
 	if !busy {
 		return config.Laptop, ""
 	}
-	var skipped []string
+	name, skipped := FirstOwned(g, owned)
+	if name != "" {
+		return name, fmt.Sprintf("laptop is busy (%s); placed on %s", why, name)
+	}
+	if len(skipped) == 0 {
+		return config.Laptop, fmt.Sprintf("laptop is busy (%s); starting anyway", why)
+	}
+	return config.Laptop, fmt.Sprintf("no Machine has room (%s); starting on the laptop", strings.Join(skipped, ", "))
+}
+
+// FirstOwned is the first of owned with room, or "" and why each was skipped
+// ("<name>: <reason>").
+func FirstOwned(g config.Global, owned []Candidate) (name string, skipped []string) {
 	for _, c := range owned {
 		reason := ""
 		if !c.Reachable {
@@ -47,12 +59,9 @@ func Choose(g config.Global, laptop Candidate, owned []Candidate) (name, note st
 			reason = w
 		}
 		if reason == "" {
-			return c.Name, fmt.Sprintf("laptop is busy (%s); placed on %s", why, c.Name)
+			return c.Name, nil
 		}
 		skipped = append(skipped, c.Name+": "+reason)
 	}
-	if len(skipped) == 0 {
-		return config.Laptop, fmt.Sprintf("laptop is busy (%s); starting anyway", why)
-	}
-	return config.Laptop, fmt.Sprintf("no Machine has room (%s); starting on the laptop", strings.Join(skipped, ", "))
+	return "", skipped
 }

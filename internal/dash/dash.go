@@ -488,7 +488,7 @@ func showIn(c *tmux.Client, agentID, ph string) error {
 // Resume resumes a stopped Agent, or restarts a lost one elsewhere. If its
 // old pane was shown, the old pane goes home and the new one takes its slot.
 // A restart's notes go to warn.
-func Resume(c *tmux.Client, agentID string, warn io.Writer) error {
+func Resume(c *tmux.Client, agentID, on string, warn io.Writer) error {
 	rec, err := agent.Load(agentID)
 	if err != nil {
 		return err
@@ -501,7 +501,7 @@ func Resume(c *tmux.Client, agentID string, warn io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := agent.ResumeWarn(c, agentID, warn); err != nil {
+	if err := agent.ResumeOn(c, agentID, on, warn); err != nil {
 		return err
 	}
 	if ph == "" {

@@ -183,9 +183,10 @@ func TestRestartLostWithoutSession(t *testing.T) {
 	}
 }
 
-// With no other Owned Machine and room on the laptop, the Agent comes back
-// in a local Worktree at its Checkpoint, its conversation in the local home.
-// Resume (sirb resume, r in the sidebar) is what restarts a lost Agent.
+// With no other Owned Machine, a lost Agent never comes back on the laptop
+// by itself, even with room there: its tree and conversation were written
+// on another Machine. Asked for (sirb resume --on laptop), it comes back in a
+// local Worktree at its Checkpoint, its conversation in the local home.
 func TestRestartLostOnLaptop(t *testing.T) {
 	e := newEnv(t)
 	onMachine(t, sirbBin)
@@ -196,7 +197,17 @@ func TestRestartLostOnLaptop(t *testing.T) {
 	oldHome := sessionHome
 	sessionHome = func() (string, error) { return home, nil }
 	t.Cleanup(func() { sessionHome = oldHome })
-	if err := Resume(e.tm, old.ID()); err != nil {
+	oldL := laptopStatus
+	t.Cleanup(func() { laptopStatus = oldL })
+	laptopStatus = func() (usage.MachineStatus, error) { return usage.MachineStatus{MemPct: 10, MemAvailGB: 30}, nil }
+	want := "no other Machine has room; to restart it on the laptop run: sirb resume " + old.ID() + " --on laptop"
+	if err := Resume(e.tm, old.ID()); err == nil || err.Error() != want {
+		t.Fatalf("err = %v", err)
+	}
+	if got := reload(t, old); !reflect.DeepEqual(got, old) {
+		t.Fatalf("record changed: %+v", got)
+	}
+	if err := ResumeOn(e.tm, old.ID(), config.Laptop, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	got := reload(t, old)
@@ -302,7 +313,7 @@ func TestResumeWarnKeepsStderrClean(t *testing.T) {
 	if leaked, _ := io.ReadAll(r); len(leaked) != 0 {
 		t.Fatalf("stderr got %q", leaked)
 	}
-	if !strings.Contains(note.String(), "placed on spare") || !strings.Contains(note.String(), "no saved conversation") {
+	if !strings.Contains(note.String(), "no saved conversation") {
 		t.Fatalf("note = %q", note.String())
 	}
 }
@@ -340,5 +351,17 @@ func TestRestartClaimDeadPidStale(t *testing.T) {
 	}
 	if got := reload(t, old); got.Machine != "spare" || got.Restarting != "" {
 		t.Fatalf("record = %+v", got)
+	}
+}
+
+// --on only means something for a lost Agent.
+func TestResumeOnNeedsLost(t *testing.T) {
+	newEnv(t)
+	r := Record{Workspace: "ws", Name: "a", CLI: "claude", State: Stopped}
+	if err := Save(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResumeOn(nil, r.ID(), config.Laptop, io.Discard); err == nil || !strings.Contains(err.Error(), "--on only") {
+		t.Fatalf("err = %v", err)
 	}
 }

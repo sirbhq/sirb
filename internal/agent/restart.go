@@ -18,6 +18,7 @@ import (
 	"github.com/sirbhq/sirb/internal/adapter"
 	"github.com/sirbhq/sirb/internal/config"
 	"github.com/sirbhq/sirb/internal/gitx"
+	"github.com/sirbhq/sirb/internal/place"
 	"github.com/sirbhq/sirb/internal/remote"
 	"github.com/sirbhq/sirb/internal/tmux"
 )
@@ -25,13 +26,17 @@ import (
 // RestartNote ends the Task of an Agent restarted without its conversation.
 const RestartNote = "\n\n(Restarted from a Checkpoint: earlier work is already in this Worktree.)"
 
-// Restart starts a lost Agent again on a Machine Placement picks, the lost
-// one excluded: its Worktree at its latest Checkpoint (else its fetched
+// Restart starts a lost Agent again on the first Owned Machine with room,
+// the lost and Abandoned ones excluded, never on the laptop (its tree and
+// conversation come from another Machine; RestartOn "laptop" asks for it): its Worktree at its latest Checkpoint (else its fetched
 // Result Branch), its CLI continuing the saved conversation when there is
 // one it can restore, else starting fresh on its Task plus RestartNote.
 // Name, Branch and Base stay. The old copy is left alone until its Machine
 // answers again; then the Follower removes it (Record.Abandoned).
 func Restart(c *tmux.Client, id string) error { return RestartWarn(c, id, os.Stderr) }
+
+// RestartWarn is Restart, writing its notes to warn.
+func RestartWarn(c *tmux.Client, id string, warn io.Writer) error { return RestartOn(c, id, "", warn) }
 
 // claimLive reports whether claim ("<pid>:<nonce>") is held by a live process.
 func claimLive(claim string) bool {
@@ -39,11 +44,12 @@ func claimLive(claim string) bool {
 	return err == nil && pid > 0 && !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }
 
-// RestartWarn is Restart, writing its notes to warn. The record is claimed
+// RestartOn is RestartWarn on Machine on ("laptop" or an Owned Machine's
+// name); "" picks as Restart does. The record is claimed
 // first (Record.Restarting, with this process's pid), so of two restarts at
 // once only one runs. Every later write of the record happens only while it
 // still holds that claim; any failure puts it back as it was, lost.
-func RestartWarn(c *tmux.Client, id string, warn io.Writer) (err error) {
+func RestartOn(c *tmux.Client, id, on string, warn io.Writer) (err error) {
 	token := fmt.Sprintf("%d:%d", os.Getpid(), rand.Int63())
 	var rec Record
 	if err := update(id, func(cur *Record) func() error {
@@ -83,18 +89,20 @@ func RestartWarn(c *tmux.Client, id string, warn io.Writer) (err error) {
 	if err != nil {
 		return err
 	}
-	g, err := config.LoadGlobal()
-	if err != nil {
-		return err
-	}
-	skip := append([]string{rec.Machine}, rec.Abandoned...)
-	g.Machines = slices.DeleteFunc(slices.Clone(g.Machines), func(m config.Machine) bool { return slices.Contains(skip, m.Name) })
-	on, why, err := placeNew(g)
-	if err != nil {
-		on = config.Laptop
-	}
-	if why != "" {
-		fmt.Fprintln(warn, why)
+	if on == "" {
+		g, err := config.LoadGlobal()
+		if err != nil {
+			return err
+		}
+		skip := append([]string{rec.Machine}, rec.Abandoned...)
+		g.Machines = slices.DeleteFunc(slices.Clone(g.Machines), func(m config.Machine) bool { return slices.Contains(skip, m.Name) })
+		owned, err := ownedCandidates(g)
+		if err != nil {
+			return err
+		}
+		if on, _ = place.FirstOwned(g, owned); on == "" {
+			return fmt.Errorf("no other Machine has room; to restart it on the laptop run: sirb resume %s --on laptop", id)
+		}
 	}
 	sirb, err := sirbBinary()
 	if err != nil {

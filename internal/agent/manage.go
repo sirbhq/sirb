@@ -155,9 +155,15 @@ func waitExit(pids []int, timeout time.Duration) {
 func Resume(c *tmux.Client, id string) error { return ResumeWarn(c, id, os.Stderr) }
 
 // ResumeWarn is Resume, writing notes (a restart's) to warn.
-func ResumeWarn(c *tmux.Client, id string, warn io.Writer) error {
+func ResumeWarn(c *tmux.Client, id string, warn io.Writer) error { return ResumeOn(c, id, "", warn) }
+
+// ResumeOn is ResumeWarn; a lost Agent restarts on Machine on (RestartOn).
+// on is an error for an Agent that is not lost.
+func ResumeOn(c *tmux.Client, id, on string, warn io.Writer) error {
 	if rec, err := Load(id); err == nil && rec.State == Lost {
-		return RestartWarn(c, id, warn)
+		return RestartOn(c, id, on, warn)
+	} else if err == nil && on != "" {
+		return fmt.Errorf("%s is not lost: --on only picks where a lost Agent restarts", id)
 	}
 	return ResumeWith(c, id, nil)
 }

@@ -140,7 +140,7 @@ func sidebarActions(tm *tmux.Client) tui.Actions {
 			}
 			return agent.Stop(tm, id)
 		},
-		Resume: func(id string, warn io.Writer) error { return dash.Resume(tm, id, warn) },
+		Resume: func(id string, warn io.Writer) error { return dash.Resume(tm, id, "", warn) },
 		Quit:   func() error { return detachDash(tm) },
 		New: func() error {
 			sirb, err := agent.SirbBinary()
