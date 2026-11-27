@@ -275,7 +275,7 @@ func (w *Watcher) observeOne(c *tmux.Client, panes map[string]tmux.PaneInfo, r R
 	}
 	// Hooks report the work, but no hook fires for a question asked before
 	// it starts (a folder-trust prompt): the screen still marks it blocked.
-	if ad.HasHooks() && r.CLI != Shell {
+	if ad.HasHooks() && !r.Container && r.CLI != Shell {
 		if ad.Blocked(screen) {
 			return wrap(set(Blocked))
 		}

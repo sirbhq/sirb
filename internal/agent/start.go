@@ -589,9 +589,14 @@ func Exec(id string) error {
 		extra[k] = v
 	}
 	env := mergeEnv(os.Environ(), extra)
-	runSetup(cfg, rec)
-
 	argv := ad.Command(rec.Task, os.Getenv("SIRB_RESUME") == "1", pargs)
+	if hasDevcontainerConfig(rec.Worktree) {
+		if devcontainer(rec.Worktree) {
+			return execInContainer(rec, ad, argv, env, login, penv)
+		}
+		fmt.Println("dev container found but devcontainer/docker is missing; running on the Machine")
+	}
+	runSetup(cfg, rec)
 	bin, err := findBinary(argv[0])
 	if err != nil && OnHelper() {
 		// After the login handoff, so a slow install can't use up its
@@ -691,4 +696,27 @@ func installCLI(ad adapter.Adapter, rec Record) (string, error) {
 	fmt.Printf("could not install %s; install it on %s and run: sirb resume %s\n", ad.Binary(), host, rec.ID())
 	os.Exit(1)
 	return "", err
+}
+
+// execInContainer starts the dev container and replaces this process with
+// `docker exec` of the CLI in it. Env values reach docker through its own
+// environment, never its arguments. Hooks can't reach sirb in the container,
+// so the record is marked Container and the screen is watched instead.
+func execInContainer(rec Record, ad adapter.Adapter, argv, env []string, login, penv map[string]string) error {
+	id, folder, err := devcontainerUp(rec)
+	if err == nil {
+		err = installInContainer(id, ad)
+	}
+	if err != nil {
+		fmt.Printf("%v; fix the dev container and run: sirb resume %s\n", err, rec.ID())
+		os.Exit(1)
+	}
+	if err := Update(rec.ID(), func(r *Record) { r.Container = true }); err != nil {
+		return err
+	}
+	docker, err := exec.LookPath("docker")
+	if err != nil {
+		return err
+	}
+	return syscall.Exec(docker, dockerExecArgs(id, folder, argv, login, penv), env)
 }
