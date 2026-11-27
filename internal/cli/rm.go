@@ -44,6 +44,6 @@ func init() {
 		},
 	}
 	c.Flags().Bool("delete-branch", false, "also delete the Agent's branch")
-	c.Flags().Bool("force", false, "with --delete-branch: delete it even if its work is not merged")
+	c.Flags().Bool("force", false, "with --delete-branch: delete it even if its work is not merged; for an Agent on an unreachable Machine: remove it anyway")
 	root.AddCommand(c)
 }

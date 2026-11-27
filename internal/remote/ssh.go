@@ -95,13 +95,3 @@ func (c Conn) GitSSH() string {
 	}
 	return strings.Join(parts, " ")
 }
-
-// Rsync runs rsync over the shared connection.
-func (c Conn) Rsync(args ...string) error {
-	os.MkdirAll(filepath.Join(config.Home(), "ssh"), 0o700)
-	out, err := exec.Command("rsync", append([]string{"-e", c.GitSSH()}, args...)...).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("machine %s: rsync: %v: %s", c.Name, err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}

@@ -54,7 +54,7 @@ The author is the first user (daily, on their own Mac, SSH servers and cloud acc
 | Decision | Options | Chosen | Why |
 |---|---|---|---|
 | Session layer | herdr · tmux · own runtime | **tmux** behind an internal interface (ADR-0001) | Days not weeks; no dependency on a funded competitor; swappable later |
-| Code transport | via GitHub · git over SSH · file sync | **git over SSH** + opt-in Extra Files via rsync (ADR-0002) | No forge creds on servers, works for any repo, clean reviewable result |
+| Code transport | via GitHub · git over SSH · file sync | **git over SSH** + opt-in Extra Files sent with the Agent's start (ADR-0002, ADR-0004) | No forge creds on servers, works for any repo, clean reviewable result |
 | Remote logins | log in per Machine · tokens from keychain · copy auth files | **tokens from keychain** as env vars; per-Machine login as fallback | Configure once; nothing written to remote disk; Mac Claude login is in Keychain so copying files fails |
 | Machine Setup | setup script · dev containers · images | **setup command**, dev container automatically if present | Works for every project; images later as a speed-up |
 | Permissions | always ask · per Machine kind · per Workspace rules | **per-Workspace Permission Rules** | Users decide per project; unlisted actions ask |
@@ -80,7 +80,7 @@ sirb new codex "add api tests" --on homebox  # manual override
 
 1. **Placement** picks a Machine (§7.3).
 2. **Setup** ensures that Machine is ready for this Workspace (§7.6).
-3. A **Worktree** is created on that Machine: locally a git worktree; remotely, sirb keeps one repo copy per Workspace per Machine (pushed via git over SSH, uncommitted changes as a temporary commit) and adds a worktree from it. **Extra Files** are copied with rsync if listed.
+3. A **Worktree** is created on that Machine: locally a git worktree; remotely, sirb keeps one repo copy per Workspace per Machine (pushed via git over SSH, uncommitted changes as a temporary commit) and adds a worktree from it. **Extra Files**, if listed, travel with the start request to the Machine Helper.
 4. The Machine Helper starts the Agent CLI in a tmux session in the Worktree, with the Provider Login as environment variables and Permission Rules applied.
 5. The Agent appears in the dashboard immediately.
 
@@ -147,7 +147,7 @@ sirb cloud add hetzner          # stores API token; shows signup (referral) link
 ### 7.7a Checkpoints and lost Machines
 
 - The Machine Helper saves a **Checkpoint** every 5 minutes and on every `done`/`blocked`: a commit of the Worktree to a hidden ref (`refs/sirb/checkpoints/<agent>`), fetched to the Local Machine whenever it's reachable. The user's branch list stays clean.
-- Where the Agent CLI can resume a conversation (e.g. Claude Code, Codex), the Checkpoint also saves its session history, so a restart continues the conversation; otherwise the new Agent starts fresh from the saved code. *(Claude's call: resume where supported, per adapter.)*
+- Where the Agent CLI can resume a conversation (e.g. Claude Code, Codex), the Checkpoint also saves its session history, so a restart continues the conversation; otherwise the new Agent starts fresh from the saved code. *(Claude's call: resume where supported, per adapter.)* Built in wave 2: Claude Code and Gemini CLI keep their conversation; Codex and OpenCode keep theirs in SQLite, so they restart from their Task. Conversations are saved on the Machine to `refs/sirb/sessions/<agent>` and fetched with the Checkpoint.
 - If a Machine stops answering (outage, power loss, provider suspension), its Agents become **`lost`**. `r` restarts a lost Agent from its latest Checkpoint on a Machine chosen by Placement.
 - Agents on a stopped Cloud Machine are **`stopped`** and resume in their Worktree when the Machine starts again.
 
@@ -237,5 +237,5 @@ tmux base with own dashboard; herdr-like UI with Workspaces sidebar + overview; 
 - Wire protocol between CLI and Machine Helper (over SSH).
 - Exact Agent CLI adapter mechanics per CLI.
 - Default instance sizes / regions per cloud.
-- Internal testing waves (agreed 2026-11-23): **1** Local Machine only: CLI, dashboard, Workspaces, Agents, Worktrees and Result Branches, Agent States, Provider Logins, all four Agent CLIs (plan: `docs/plans/2026-11-23-sirb-wave-1-local-fleet.md`) · **2** Owned Machines over SSH, Machine Helper, Placement, Checkpoints and `lost`, Agent Profile sync, Extra Files, dev containers · **3** Cloud Machines and lifecycle, spend · **4** (added 2026-11-26, to be designed) a GUI and a mobile connection to check what the fleet is doing, reachable from other networks too, not only the laptop's Wi-Fi. Public launch only after all waves.
+- Internal testing waves (agreed 2026-11-23): **1** Local Machine only: CLI, dashboard, Workspaces, Agents, Worktrees and Result Branches, Agent States, Provider Logins, all four Agent CLIs (plan: `docs/plans/2026-11-23-sirb-wave-1-local-fleet.md`) · **2** Owned Machines over SSH, Machine Helper, Placement, Checkpoints and `lost`, Agent Profile sync, Extra Files, dev containers (plan: `docs/plans/2026-11-26-sirb-wave-2-owned-machines.md`) · **3** Cloud Machines and lifecycle, spend · **4** (added 2026-11-26, to be designed) a GUI and a mobile connection to check what the fleet is doing, reachable from other networks too, not only the laptop's Wi-Fi. Public launch only after all waves.
 - Wave 1 runs the background work as a hidden `sirb watch` window inside sirb's own tmux server instead of a launchd/systemd server; the full local background server (§7.1) arrives in wave 2, when SSH connections and timers need an owner.
