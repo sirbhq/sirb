@@ -259,6 +259,13 @@ func TestRealServerSmoke(t *testing.T) {
 	helper := buildSirb(t, goos, goarch) // before e2eRepo: it changes HOME and the directory
 	tm := isolate(t)
 	root := e2eRepo(t)
+	// ssh's control socket path must stay under 104 bytes; macOS's TMPDIR is too deep.
+	short, err := os.MkdirTemp("/tmp", "sb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(short) })
+	t.Setenv("SIRB_HOME", short)
 
 	var r [4]byte
 	rand.Read(r[:])
