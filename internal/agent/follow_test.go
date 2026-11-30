@@ -239,7 +239,8 @@ func TestBackFromLostIsSilent(t *testing.T) {
 	if got := stateAt(t, e, f, rec.ID(), t0.Add(80*time.Second)); got != Blocked {
 		t.Fatalf("state = %s", got)
 	}
-	if len(*sent) != 1 {
+	// One "needs you", one "is lost", and no second "needs you" on the way back.
+	if len(*sent) != 2 || !strings.Contains((*sent)[0], "needs you") || !strings.HasPrefix((*sent)[1], "a is lost|homebox is not answering") {
 		t.Fatalf("sends = %v", *sent)
 	}
 }

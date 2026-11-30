@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/sirbhq/sirb/internal/adapter"
@@ -42,9 +43,17 @@ func transition(r *Record, to State) func() error {
 	if to == Done {
 		r.Seen = false
 	}
+	if to == Lost {
+		name, ws, m := r.Name, r.Workspace, r.Machine
+		return func() error {
+			_ = send(name+" is lost", m+" is not answering; press r to restart it elsewhere · "+ws)
+			return nil
+		}
+	}
 	if to != Done && to != Blocked && to != Stopped {
 		return nil
 	}
+	what := summary(*r)
 	id, name, ws, worktree, branch := r.ID(), r.Name, r.Workspace, r.Worktree, r.Branch
 	if r.Remote() {
 		worktree = "" // the Machine Helper commits there
@@ -54,7 +63,10 @@ func transition(r *Record, to State) func() error {
 		// First, so the user hears of it before any git work.
 		if to == Blocked && from != Lost { // back from lost: it already notified
 			// A failed notification is not worth reporting.
-			_ = send(name+" needs you", ws)
+			_ = send(name+" needs you", what+ws)
+		}
+		if to == Done && from != Lost && what != "" { // a bare shell tab finishing nothing is noise
+			_ = send(name+" finished", what+ws)
 		}
 		var err error
 		if worktree != "" { // a plain tab or remote Agent: nothing to commit here
@@ -465,4 +477,24 @@ func saveCheckpoint(rec Record) error {
 		return fmt.Errorf("save %s's conversation: %w", rec.ID(), err)
 	}
 	return nil
+}
+
+// summary is what an Agent is working on, for a notification: its title,
+// else the first line of its Task, cut to 60 characters, then " · ". It is
+// "" for a shell tab with no Agent CLI in it.
+func summary(r Record) string {
+	if r.CLI == Shell && r.Detected == "" {
+		return ""
+	}
+	s := r.Title
+	if s == "" {
+		s, _, _ = strings.Cut(strings.TrimSpace(r.Task), "\n")
+	}
+	if s == "" {
+		return r.CLI + " · "
+	}
+	if len([]rune(s)) > 60 {
+		s = string([]rune(s)[:59]) + "…"
+	}
+	return s + " · "
 }

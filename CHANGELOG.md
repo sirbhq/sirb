@@ -8,6 +8,8 @@ Owned Machines: run Agents on your own servers over SSH.
 
 ### Added
 
+- Notifications when an Agent finishes ("api-tests finished: Fix the login bug") and when its Machine stops answering ("api-tests is lost"); "needs you" now says what the Agent is working on.
+
 - `sirb machine add|ls|rm|ssh`: add your own Linux or macOS servers. sirb uses your `ssh` and its config, checks each server for git 2.40+ and tmux 3.3+ and says what is missing (an unknown host key too: accept it once with `ssh <target>`), offers to install git or tmux only when you say yes, and copies itself there as the Machine Helper.
 - `sirb new --on <machine>` starts an Agent on a server. Your code goes there with git over ssh, and the Agent's work comes back to `sirb/<agent>`, so `diff` and `merge` work as usual.
 - Placement: without `--on`, an Agent goes to the laptop unless it is Full or short of Headroom, then to the first server with room (`--max-agents` sets an Agent Limit). Servers are only asked when the laptop is skipped.

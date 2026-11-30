@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -58,7 +59,7 @@ func TestHookBlockedNotifiesOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(*sent) != 1 || (*sent)[0] != "x needs you|"+r.Workspace {
+	if len(*sent) != 1 || (*sent)[0] != "x needs you|x · "+r.Workspace {
 		t.Fatalf("sends = %v", *sent)
 	}
 	if got, _ := Load(r.ID()); got.State != Blocked {
@@ -568,5 +569,27 @@ func TestDoneCheckpointsAndRmDeletesRefs(t *testing.T) {
 		if refSHA(t, e.root, ref) != "" {
 			t.Fatalf("%s still there", ref)
 		}
+	}
+}
+
+// Done says what finished; a bare shell tab finishing is not worth a ping.
+func TestDoneNotifiesWhatFinished(t *testing.T) {
+	sent := captureSends(t)
+	r := Record{Workspace: "ws", Name: "a", CLI: "claude", Task: "Fix the login bug\nand more", State: Working}
+	if post := transition(&r, Done); post != nil {
+		post()
+	}
+	r.Title = strings.Repeat("t", 70)
+	r.State = Working
+	if post := transition(&r, Done); post != nil {
+		post()
+	}
+	shell := Record{Workspace: "ws", Name: "s", CLI: Shell, State: Working}
+	if post := transition(&shell, Done); post != nil {
+		post()
+	}
+	want := []string{"a finished|Fix the login bug · ws", "a finished|" + strings.Repeat("t", 59) + "… · ws"}
+	if !reflect.DeepEqual(*sent, want) {
+		t.Fatalf("sends = %q", *sent)
 	}
 }
