@@ -312,6 +312,7 @@ func RemoveWarn(c *tmux.Client, id string, deleteBranch, force bool, warn io.Wri
 		gitx.DeleteRefs(rec.Root, rec.Name) // best effort: only Checkpoint refs
 	}
 	if deleteBranch && !rec.Plain() {
+		dropKept(rec)
 		if out, err := exec.Command("git", "-C", rec.Root, "branch", "-D", rec.Branch).CombinedOutput(); err != nil {
 			return fmt.Errorf("git branch -D %s: %w: %s", rec.Branch, err, strings.TrimSpace(string(out)))
 		}
@@ -401,9 +402,25 @@ func removeRemote(c *tmux.Client, rec Record, deleteBranch, force bool, warn io.
 		}
 	}
 	if deleteBranch {
+		dropKept(rec)
 		if out, err := exec.Command("git", "-C", rec.Root, "branch", "-D", rec.Branch).CombinedOutput(); err != nil {
 			return fmt.Errorf("git branch -D %s: %w: %s", rec.Branch, err, strings.TrimSpace(string(out)))
 		}
 	}
 	return Delete(rec.ID())
+}
+
+// dropKept deletes the kept copies of rec's Abandoned Machines
+// (refs/sirb/abandoned/<name>/); best effort.
+func dropKept(rec Record) {
+	refs, _ := gitx.Refs(rec.Root, "refs/sirb/abandoned/"+rec.Name+"/")
+	var in strings.Builder
+	for ref := range refs {
+		in.WriteString("delete " + ref + "\n")
+	}
+	if in.Len() > 0 {
+		cmd := exec.Command("git", "-C", rec.Root, "update-ref", "--stdin")
+		cmd.Stdin = strings.NewReader(in.String())
+		cmd.Run()
+	}
 }

@@ -80,3 +80,17 @@ func TestDiffNamesKeptCopy(t *testing.T) {
 		t.Fatalf("diff still warns:\n%s", out)
 	}
 }
+
+// rm --delete-branch also drops the kept copies of Abandoned Machines.
+func TestRmDeleteBranchDropsKeptCopies(t *testing.T) {
+	isolate(t)
+	gitIdentity(t)
+	rec, root := repoWithAgent(t, "a", agent.Working, map[string]string{"a.txt": "restarted\n"})
+	git(t, root, "update-ref", "refs/sirb/abandoned/a/homebox/branch", rec.Base)
+	if out, err := runErr(t, "rm", "--delete-branch", "--force", "a"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if refs := git(t, root, "for-each-ref", "refs/sirb/abandoned/"); refs != "" {
+		t.Fatalf("kept copies survived: %q", refs)
+	}
+}

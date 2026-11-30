@@ -89,6 +89,10 @@ func RestartOn(c *tmux.Client, id, on string, warn io.Writer) (err error) {
 	if err != nil {
 		return err
 	}
+	if on == rec.Machine || slices.Contains(rec.Abandoned, on) {
+		// The Follower removes copies there once it answers: a new one would go too.
+		return fmt.Errorf("%s still holds an old copy of %s; pick another Machine", on, rec.Name)
+	}
 	if on == "" {
 		g, err := config.LoadGlobal()
 		if err != nil {

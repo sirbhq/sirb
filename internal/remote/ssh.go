@@ -82,7 +82,7 @@ func (c Conn) RunTimeout(d time.Duration, stdin io.Reader, argv ...string) (stri
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		return out.String(), fmt.Errorf("machine %s: %v: %s", c.Name, err, strings.TrimSpace(errb.String()))
+		return out.String(), fmt.Errorf("machine %s: %v: %s", c.Name, err, Plain(strings.TrimSpace(errb.String())))
 	}
 	return out.String(), nil
 }
@@ -94,4 +94,15 @@ func (c Conn) GitSSH() string {
 		parts = append(parts, quote(o))
 	}
 	return strings.Join(parts, " ")
+}
+
+// Plain drops control characters (escape sequences included) from text a
+// Machine sent, keeping newlines and tabs, so it is safe to print.
+func Plain(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || (r >= 0x20 && r != 0x7f && (r < 0x80 || r > 0x9f)) {
+			return r
+		}
+		return -1
+	}, s)
 }

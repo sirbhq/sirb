@@ -20,7 +20,7 @@ func (c Conn) git(root string, args ...string) (string, error) {
 	cmd.Env = append(os.Environ(), "GIT_SSH_COMMAND="+c.GitSSH(), "LC_ALL=C")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return "", fmt.Errorf("machine %s: git %s: %v: %s", c.Name, args[0], err, strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("machine %s: git %s: %v: %s", c.Name, args[0], err, Plain(strings.TrimSpace(string(out))))
 	}
 	return string(out), nil
 }

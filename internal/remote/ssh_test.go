@@ -62,3 +62,9 @@ func TestRunTimeout(t *testing.T) {
 		t.Fatalf("took %v", d)
 	}
 }
+
+func TestPlain(t *testing.T) {
+	if got := Plain("bad \x1b]52;c;eA==\x07host\x1b[2J\u009b\x9b\n\tok"); got != "bad ]52;c;eA==host[2J\uFFFD\n\tok" {
+		t.Fatalf("Plain = %q", got)
+	}
+}

@@ -365,3 +365,16 @@ func TestResumeOnNeedsLost(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// The lost Machine still holds a copy the Follower removes once it answers,
+// so --on refuses it rather than start a copy that would be removed too.
+func TestRestartOnOldCopyRefused(t *testing.T) {
+	e, _ := restartEnv(t)
+	old := lostAgent(t, e, true)
+	if err := RestartOn(e.tm, old.ID(), old.Machine, io.Discard); err == nil || !strings.Contains(err.Error(), "old copy") {
+		t.Fatalf("err = %v", err)
+	}
+	if got := reload(t, old); !reflect.DeepEqual(got, old) {
+		t.Fatalf("record\n%+v\nwant\n%+v", got, old)
+	}
+}
