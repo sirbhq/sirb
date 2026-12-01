@@ -62,6 +62,11 @@ func (c Conn) fetch(root, ws string, src, dst []string) error {
 	url := c.url(RepoPath(ws))
 	for i, r := range src {
 		_, err := c.git(root, "fetch", "-q", url, "+"+r+":"+dst[i])
+		if err != nil && strings.Contains(err.Error(), "cannot lock ref") {
+			// The follower fetched the same ref at the same moment: the
+			// fetch is forced, so a second try wins.
+			_, err = c.git(root, "fetch", "-q", url, "+"+r+":"+dst[i])
+		}
 		if err != nil && (i == 0 || !strings.Contains(err.Error(), "couldn't find remote ref")) {
 			return err
 		}

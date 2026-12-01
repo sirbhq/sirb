@@ -8,6 +8,7 @@ Owned Machines: run Agents on your own servers over SSH.
 
 ### Added
 
+- The dashboard's new-Agent popup (`n`) asks where to run it when you have servers; sirb copies the repo there.
 - `sirb move` (and right-click → Move to <server>) also moves an Agent from the laptop to a server, with its uncommitted work and conversation.
 - Adding a server offers to log in to Claude Code once for all your servers (`claude setup-token`, saved in the keychain).
 - Copying text in sirb's tmux (mouse drag, double or triple click) now reaches the system clipboard (pbcopy, wl-copy or xclip).
@@ -30,6 +31,9 @@ Owned Machines: run Agents on your own servers over SSH.
 
 ### Changed
 
+- The right-click menu stays readable while the sidebar refreshes (tmux 3.8 drew pane output over it).
+- A profile file the user can't read (e.g. left by `sudo claude`) is skipped instead of stopping the whole Agent Profile sync.
+- Moving an Agent off a server no longer fails when the watcher fetches its refs at the same moment.
 - When a server can't be reached, `diff` and `merge` use the work fetched last and say how old it is, and `rm` needs `--force`.
 - `sirb shell --on <machine>` is refused: shell tabs stay on the laptop; use `sirb machine ssh <machine>`.
 

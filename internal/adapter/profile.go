@@ -49,8 +49,8 @@ func walkProfile(home string, paths []string, fn func(rel, path string, info fs.
 		root := filepath.Join(home, p)
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
-				if path == root && os.IsNotExist(err) {
-					return nil
+				if (path == root && os.IsNotExist(err)) || errors.Is(err, fs.ErrPermission) {
+					return nil // an unreadable directory is not sent
 				}
 				return err
 			}
@@ -102,6 +102,9 @@ func ProfileManifest(home string, paths []string) ([]ProfileFile, error) {
 	files := []ProfileFile{}
 	err := walkProfile(home, paths, func(rel, path string, info fs.FileInfo) error {
 		sum, err := fileSHA(path)
+		if errors.Is(err, fs.ErrPermission) {
+			return nil // e.g. a file a `sudo claude` left owned by root: not sent
+		}
 		files = append(files, ProfileFile{Path: rel, SHA256: sum, Mode: info.Mode().Perm()})
 		return err
 	})

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/sirbhq/sirb/internal/agent"
+	"github.com/sirbhq/sirb/internal/config"
 	"github.com/sirbhq/sirb/internal/dash"
 	"github.com/spf13/cobra"
 )
@@ -103,6 +105,20 @@ func newPrompted(cmd *cobra.Command) error {
 	}
 	if task == "" {
 		return errors.New("no task given")
+	}
+	// With servers, ask where: sirb copies the repo to a server by itself.
+	if g, err := config.LoadGlobal(); err == nil && len(g.Machines) > 0 {
+		names := []string{config.Laptop}
+		for _, m := range g.Machines {
+			names = append(names, m.Name)
+		}
+		on, err := readLine(cmd, in, "where ("+strings.Join(names, ", ")+") [auto]: ")
+		if err != nil {
+			return err
+		}
+		if on != "" && on != "auto" {
+			cmd.Flags().Set("on", on)
+		}
 	}
 	rec, err := startAgent(cmd, dir, cli, task)
 	if err != nil {

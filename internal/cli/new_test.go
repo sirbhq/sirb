@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sirbhq/sirb/internal/agent"
+	"github.com/sirbhq/sirb/internal/config"
 	"github.com/sirbhq/sirb/internal/dash"
 )
 
@@ -71,5 +72,17 @@ func TestShellOnMachineRefused(t *testing.T) {
 	_, err := runErr(t, "shell", "--on", "homebox")
 	if err == nil || !strings.Contains(err.Error(), "shell tabs run on the laptop; use: sirb machine ssh homebox") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// With a server, the popup asks where; the answer is --on.
+func TestNewPromptAsksWhere(t *testing.T) {
+	fullLaptop(t)
+	if err := config.AddMachine(config.Machine{Name: "box1", SSH: "root@box1"}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runIn(t, "claude\nfix it\nnope\n", "new", "--prompt")
+	if err == nil || !strings.Contains(out, "where (laptop, box1) [auto]: ") || !strings.Contains(err.Error(), "sirb machine ls") {
+		t.Fatalf("err = %v\n%s", err, out)
 	}
 }

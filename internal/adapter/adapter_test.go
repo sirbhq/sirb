@@ -576,3 +576,15 @@ func TestProfileManifestAndNeeds(t *testing.T) {
 		t.Fatal("a path outside the Profiles was accepted")
 	}
 }
+
+// A file the user can't read (left by `sudo claude`) is skipped, not fatal.
+func TestProfileManifestSkipsUnreadable(t *testing.T) {
+	home := t.TempDir()
+	os.MkdirAll(filepath.Join(home, ".claude/plugins"), 0o755)
+	os.WriteFile(filepath.Join(home, ".claude/CLAUDE.md"), []byte("hi"), 0o644)
+	os.WriteFile(filepath.Join(home, ".claude/plugins/blocklist.json"), []byte("{}"), 0o000)
+	files, err := ProfileManifest(home, claude{}.Profile())
+	if err != nil || len(files) != 1 || files[0].Path != ".claude/CLAUDE.md" {
+		t.Fatalf("files %v, err %v", files, err)
+	}
+}
