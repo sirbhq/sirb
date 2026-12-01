@@ -97,7 +97,7 @@ sirb machine add homebox --ssh me@192.168.1.20 --max-agents 3
 sirb new claude "add api tests" --on homebox
 ```
 
-`machine add` checks the server, offers to install git or tmux if they are missing (with apt-get, dnf or brew, and only if you say yes), and copies sirb there as the Machine Helper. sirb never stops, deletes or reconfigures your servers.
+`machine add` checks the server, offers to install git or tmux if they are missing (with apt-get, dnf or brew, and only if you say yes), copies sirb there as the Machine Helper, and installs each Agent CLI you have on the laptop that the server lacks. Logging in to a CLI there is still yours: use a Provider Login (`sirb auth add`), or open a shell on the server and log in once. sirb never stops, deletes or reconfigures your servers.
 
 The address is `user@ip`, `user@host:port` for a non-standard port, or a name from `~/.ssh/config`. In the dashboard, `a` adds a server; right-click one in the Fleet panel to open a shell on it, set its Agent limit or remove it, and right-click an Agent on a server to move it to the laptop. `machine rm` only forgets the server, and refuses while Agents still run there.
 

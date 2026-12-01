@@ -10,6 +10,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/sirbhq/sirb/internal/adapter"
 	"github.com/sirbhq/sirb/internal/agent"
 	"github.com/sirbhq/sirb/internal/config"
 	"github.com/sirbhq/sirb/internal/remote"
@@ -232,7 +233,34 @@ func checkMachine(cmd *cobra.Command, m config.Machine, helper string) (remote.I
 	if err := remote.InstallHelper(c, info, Version, helper); err != nil {
 		return info, errors.New(firstLine(err))
 	}
+	installCLIs(cmd, c)
 	return info, nil
+}
+
+// cliInstall is the command that installs ad's CLI; tests replace it.
+var cliInstall = adapter.Adapter.Install
+
+// installCLIs installs on the Machine each Agent CLI the laptop has and it
+// lacks, so it is set up like the laptop. A failure is only a warning: sirb
+// tries again when an Agent starts there.
+func installCLIs(cmd *cobra.Command, c remote.Conn) {
+	out := cmd.ErrOrStderr()
+	for _, ad := range adapter.All() {
+		b := ad.Binary()
+		if _, err := agent.FindBinary(b); err != nil {
+			continue
+		}
+		have := fmt.Sprintf("command -v %s || test -x ~/.local/bin/%s || test -x ~/.opencode/bin/%s", b, b, b)
+		if _, err := c.Run(nil, "sh", "-lc", have); err == nil {
+			continue
+		}
+		fmt.Fprintf(out, "installing %s on %s: %s\n", b, c.Name, ad.Install())
+		x := exec.Command(remote.SSHBinary(), c.Args(false, "sh", "-lc", cliInstall(ad))...)
+		x.Stdout, x.Stderr = out, out
+		if err := x.Run(); err != nil {
+			fmt.Fprintf(out, "could not install %s on %s (%s); sirb tries again when an Agent starts there\n", b, c.Name, firstLine(err))
+		}
+	}
 }
 
 // firstLine is the first non-empty line of err's text.

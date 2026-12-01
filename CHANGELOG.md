@@ -8,6 +8,7 @@ Owned Machines: run Agents on your own servers over SSH.
 
 ### Added
 
+- `machine add` installs on the server the Agent CLIs you have on the laptop, and the Fleet panel shows an empty server's memory, disk and CPU instead of "unreachable".
 - Add a server by its address alone: `user@ip` or `user@host:port`, no `~/.ssh/config` entry needed.
 - Manage servers from the dashboard: `a` adds one; right-click one in the Fleet panel to open a shell, set its Agent limit or remove it (`sirb machine limit`; `machine rm` refuses while Agents run there).
 - `sirb move <agent> --to laptop` (or right-click → Move to laptop) moves an Agent off a server with its work and conversation.

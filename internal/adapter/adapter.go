@@ -164,3 +164,6 @@ func writeFile(dir, name string, b []byte) (string, error) {
 	path := filepath.Join(dir, name)
 	return path, os.WriteFile(path, b, 0o600)
 }
+
+// All is every supported Agent CLI.
+func All() []Adapter { return all }

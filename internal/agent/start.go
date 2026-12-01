@@ -737,3 +737,6 @@ func execInContainer(cfg config.Workspace, rec Record, ad adapter.Adapter, argv,
 	}
 	return syscall.Exec(docker, dockerExecArgs(up.ContainerID, up.RemoteWorkspaceFolder, up.RemoteUser, argv, login, penv), env)
 }
+
+// FindBinary is findBinary for other packages.
+func FindBinary(name string) (string, error) { return findBinary(name) }

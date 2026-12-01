@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -132,8 +133,8 @@ func MachineStatus(name string) (RemoteStatus, time.Time, bool) {
 	return c.RemoteStatus, c.PolledAt, true
 }
 
-// Follow polls, at most every 3s, each Machine with non-stopped remote
-// Agents. An answer sets each Agent's State, SubAgents, Detected and Title,
+// Follow polls, at most every 3s, each Owned Machine and each Machine with
+// non-stopped remote Agents. An answer sets each Agent's State, SubAgents, Detected and Title,
 // fetches its results whenever its Branch, Checkpoint or session SHA differs
 // from what was last fetched (a failed fetch is retried next poll), and
 // respawns a dead local attach pane. 60s unanswered, counted from the first failed poll,
@@ -171,20 +172,23 @@ func (f *Follower) Follow(c *tmux.Client, now time.Time) error {
 	}
 	// A Machine with nothing left to follow forgets its outage: a new
 	// Agent there must not be lost at once.
-	for name := range f.polled {
+	for name := range f.failSince {
 		if !names[name] {
-			delete(f.polled, name)
 			delete(f.failSince, name)
 		}
 	}
-	var g config.Global
-	if len(names) > 0 {
-		if g, err = config.LoadGlobal(); err != nil {
-			return err
-		}
+	g, err := config.LoadGlobal()
+	if err != nil {
+		return err
+	}
+	// Every Owned Machine is polled, so an empty one still shows its load
+	// in the Fleet panel instead of looking unreachable.
+	all := maps.Clone(names)
+	for _, m := range g.Machines {
+		all[m.Name] = true
 	}
 	var errs []error
-	for name := range names {
+	for name := range all {
 		rs := byMachine[name]
 		if now.Sub(f.polled[name]) < pollEvery {
 			continue
@@ -202,7 +206,7 @@ func (f *Follower) Follow(c *tmux.Client, now time.Time) error {
 		}
 		st, err := f.Poll(m)
 		if err != nil {
-			if _, ok := f.failSince[name]; !ok {
+			if _, ok := f.failSince[name]; !ok && names[name] {
 				f.failSince[name] = now
 			}
 			if now.Sub(f.failSince[name]) >= lostAfter {

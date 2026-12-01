@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sirbhq/sirb/internal/adapter"
 	"github.com/sirbhq/sirb/internal/testenv"
 )
 
@@ -144,5 +145,28 @@ func TestAddDuplicateRunsNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("ssh ran")
+	}
+}
+
+// machine add installs on the server each Agent CLI the laptop has and the
+// server lacks.
+func TestAddInstallsLaptopCLIs(t *testing.T) {
+	isolate(t)
+	remoteHome := testenv.FakeSSH(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	os.MkdirAll(filepath.Join(home, ".local/bin"), 0o755)
+	os.WriteFile(filepath.Join(home, ".local/bin/codex"), []byte("#!/bin/sh\n"), 0o755)
+	fakeTools(t, "2.43.0", "3.4")
+	t.Setenv("PATH", os.Getenv("PATH")+":/usr/bin:/bin")
+	cliInstall = func(ad adapter.Adapter) string { return "echo " + ad.Binary() + " >> installed" }
+	helper := filepath.Join(t.TempDir(), "sirb")
+	os.WriteFile(helper, []byte("#!/bin/sh\necho sirb dev\n"), 0o755)
+	out, err := runErr(t, "machine", "add", "box", "--ssh", "me@h", "--helper", helper)
+	if err != nil {
+		t.Fatal(err, out)
+	}
+	if b, _ := os.ReadFile(filepath.Join(remoteHome, "installed")); string(b) != "codex\n" {
+		t.Fatalf("installed %q", b)
 	}
 }

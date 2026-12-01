@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sirbhq/sirb/internal/adapter"
 	"github.com/sirbhq/sirb/internal/agent"
 	"github.com/sirbhq/sirb/internal/tmux"
 )
@@ -22,9 +23,10 @@ func isolate(t *testing.T) *tmux.Client {
 	t.Setenv("SIRB_HOME", filepath.Join(tmp, "home"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "cfg"))
 	tm := &tmux.Client{Socket: "sirb-clitest-" + filepath.Base(tmp), ConfPath: filepath.Join(tmp, "tmux.conf")}
-	old := newTmux
+	old, oldInstall := newTmux, cliInstall
 	newTmux = func() (*tmux.Client, error) { return tm, tm.Ensure() }
-	t.Cleanup(func() { newTmux = old; tm.Run("kill-server") })
+	cliInstall = func(adapter.Adapter) string { return "true" } // never a real installer
+	t.Cleanup(func() { newTmux, cliInstall = old, oldInstall; tm.Run("kill-server") })
 	return tm
 }
 
