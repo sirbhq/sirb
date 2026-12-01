@@ -68,3 +68,17 @@ func TestPlain(t *testing.T) {
 		t.Fatalf("Plain = %q", got)
 	}
 }
+
+func TestTargetWithPort(t *testing.T) {
+	for in, want := range map[string]string{
+		"me@1.2.3.4:2222": "ssh://me@1.2.3.4:2222/~/r.git",
+		"me@[::1]:22":     "ssh://me@[::1]:22/~/r.git",
+		"me@1.2.3.4":      "me@1.2.3.4:r.git",
+		"box":             "box:r.git",
+		"ssh://me@h:22":   "ssh://me@h:22/~/r.git",
+	} {
+		if got := Dial(config.Machine{SSH: in}).url("r.git"); got != want {
+			t.Errorf("%s: %s, want %s", in, got, want)
+		}
+	}
+}

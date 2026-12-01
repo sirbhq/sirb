@@ -94,3 +94,40 @@ func TestRmDeleteBranchDropsKeptCopies(t *testing.T) {
 		t.Fatalf("kept copies survived: %q", refs)
 	}
 }
+
+// machine rm keeps a Machine that still runs Agents; limit changes it.
+func TestMachineRmAndLimit(t *testing.T) {
+	isolate(t)
+	if err := config.AddMachine(config.Machine{Name: "box1", SSH: "me@1.2.3.4:2222"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.Save(agent.Record{Workspace: "ws", Name: "a", CLI: "claude", Machine: "box1", State: agent.Stopped}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runErr(t, "machine", "rm", "box1"); err == nil || !strings.Contains(err.Error(), "still runs a") {
+		t.Fatalf("err = %v", err)
+	}
+	if out, err := runErr(t, "machine", "limit", "box1", "3"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if out := run(t, "machine", "ls"); !strings.Contains(out, "box1     me@1.2.3.4:2222  3") {
+		t.Fatalf("ls =\n%s", out)
+	}
+	agent.Delete("ws/a")
+	if out, err := runErr(t, "machine", "rm", "box1"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
+func TestMenusOfferMoveAndMachines(t *testing.T) {
+	rec := &agent.Record{Workspace: "ws", Name: "a", Machine: "box1"}
+	if m := strings.Join(sidebarMenu("/s", "", rec, 0, 0, false), "\n"); !strings.Contains(m, "Move to laptop") || !strings.Contains(m, "move ws/a --to laptop --popup") || !strings.Contains(m, "Add server") {
+		t.Fatalf("menu = %s", m)
+	}
+	m := strings.Join(machineMenu("/s", "", "box1", 0, 0, false), "\n")
+	for _, w := range []string{"machine ssh box1", "machine limit --prompt box1", "machine rm --prompt box1", "machine add --prompt"} {
+		if !strings.Contains(m, w) {
+			t.Errorf("machine menu lacks %q:\n%s", w, m)
+		}
+	}
+}

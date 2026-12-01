@@ -53,7 +53,8 @@ func RestartOn(c *tmux.Client, id, on string, warn io.Writer) (err error) {
 	token := fmt.Sprintf("%d:%d", os.Getpid(), rand.Int63())
 	var rec Record
 	if err := update(id, func(cur *Record) func() error {
-		if cur.State != Lost {
+		// A stopped server Agent may be moved: restarted on another Machine.
+		if cur.State != Lost && !(cur.State == Stopped && cur.Remote() && on != "") {
 			return func() error { return fmt.Errorf("%s is %s, not lost", id, cur.State) }
 		}
 		if cur.Restarting != "" && claimLive(cur.Restarting) {

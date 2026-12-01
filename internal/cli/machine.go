@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
+	"github.com/sirbhq/sirb/internal/agent"
 	"github.com/sirbhq/sirb/internal/config"
 	"github.com/sirbhq/sirb/internal/remote"
 	"github.com/spf13/cobra"
@@ -19,25 +21,60 @@ func init() {
 	add := &cobra.Command{
 		Use:   "add <name> --ssh <target>",
 		Short: "Add an Owned Machine",
-		Args:  cobra.ExactArgs(1),
+		Args: func(cmd *cobra.Command, args []string) error {
+			if p, _ := cmd.Flags().GetBool("prompt"); p {
+				return cobra.NoArgs(cmd, args)
+			}
+			return cobra.ExactArgs(1)(cmd, args)
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ssh, _ := cmd.Flags().GetString("ssh")
 			max, _ := cmd.Flags().GetInt("max-agents")
-			m := config.Machine{Name: args[0], SSH: ssh, MaxAgents: max}
 			helper, _ := cmd.Flags().GetString("helper")
-			info, err := checkMachine(cmd, m, helper)
-			if err != nil {
-				return err
+			add := func(m config.Machine) error {
+				info, err := checkMachine(cmd, m, helper)
+				if err != nil {
+					return err
+				}
+				if err := config.AddMachine(m); err != nil {
+					return err
+				}
+				return Print(cmd, "added machine "+m.Name, map[string]string{"name": m.Name, "ssh": m.SSH, "os": info.OS, "arch": info.Arch})
 			}
-			if err := config.AddMachine(m); err != nil {
-				return err
+			if p, _ := cmd.Flags().GetBool("prompt"); p {
+				return holdOpen(cmd, true, func() error {
+					in := bufio.NewReader(cmd.InOrStdin())
+					name, err := readLine(cmd, in, "name (e.g. box1): ")
+					if err != nil {
+						return err
+					}
+					fmt.Fprintln(cmd.OutOrStdout())
+					ssh, err := readLine(cmd, in, "address (user@ip, user@host:port): ")
+					if err != nil {
+						return err
+					}
+					fmt.Fprintln(cmd.OutOrStdout())
+					lim, err := readLine(cmd, in, "most agents at once (empty: no limit): ")
+					if err != nil {
+						return err
+					}
+					fmt.Fprintln(cmd.OutOrStdout())
+					max := 0
+					if lim != "" {
+						if max, err = strconv.Atoi(lim); err != nil || max < 0 {
+							return fmt.Errorf("%q is not a number of agents", lim)
+						}
+					}
+					fmt.Fprintf(cmd.OutOrStdout(), "checking %s…\n", ssh)
+					return add(config.Machine{Name: name, SSH: ssh, MaxAgents: max})
+				})
 			}
-			return Print(cmd, "added machine "+m.Name, map[string]string{"name": m.Name, "ssh": m.SSH, "os": info.OS, "arch": info.Arch})
+			return add(config.Machine{Name: args[0], SSH: ssh, MaxAgents: max})
 		},
 	}
+	add.Flags().Bool("prompt", false, "ask for the name, address and limit (the dashboard's Add server)")
 	add.Flags().String("helper", "", "sirb binary to install on the Machine (for an OS/arch with no release)")
-	add.Flags().String("ssh", "", "ssh target, e.g. me@192.168.1.20")
-	add.MarkFlagRequired("ssh")
+	add.Flags().String("ssh", "", "ssh target: me@192.168.1.20, me@host:2222, or an ~/.ssh/config name")
 	add.Flags().Int("max-agents", 0, "Agent Limit (0 = none)")
 	ls := &cobra.Command{
 		Use:   "ls",
@@ -61,15 +98,79 @@ func init() {
 	}
 	rm := &cobra.Command{
 		Use:   "rm <name>",
-		Short: "Remove an Owned Machine from config",
+		Short: "Remove an Owned Machine from config (nothing on the server is touched)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := config.RemoveMachine(args[0]); err != nil {
-				return err
+			rm := func() error {
+				if err := machineEmpty(args[0]); err != nil {
+					return err
+				}
+				if p, _ := cmd.Flags().GetBool("prompt"); p {
+					a, err := readLine(cmd, bufio.NewReader(cmd.InOrStdin()), "remove "+args[0]+" from sirb? (y/N) ")
+					fmt.Fprintln(cmd.OutOrStdout())
+					if err != nil || !strings.EqualFold(a, "y") {
+						return errCancelled
+					}
+				}
+				if err := config.RemoveMachine(args[0]); err != nil {
+					return err
+				}
+				return Print(cmd, "removed machine "+args[0], map[string]string{"removed": args[0]})
 			}
-			return Print(cmd, "removed machine "+args[0], map[string]string{"removed": args[0]})
+			if p, _ := cmd.Flags().GetBool("prompt"); p {
+				return holdOpen(cmd, false, rm)
+			}
+			return rm()
 		},
 	}
+	rm.Flags().Bool("prompt", false, "ask first (the dashboard's Remove)")
+	limit := &cobra.Command{
+		Use:   "limit <name> <agents>",
+		Short: "Set the most Agents a Machine runs at once (0: no limit)",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if p, _ := cmd.Flags().GetBool("prompt"); p {
+				return cobra.ExactArgs(1)(cmd, args)
+			}
+			return cobra.ExactArgs(2)(cmd, args)
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			set := func(n string) error {
+				max, err := strconv.Atoi(strings.TrimSpace(n))
+				if err != nil || max < 0 {
+					return fmt.Errorf("%q is not a number of agents", n)
+				}
+				g, err := config.LoadGlobal()
+				if err != nil {
+					return err
+				}
+				m, ok := config.FindMachine(g, args[0])
+				if !ok {
+					return fmt.Errorf("no machine %q", args[0])
+				}
+				m.MaxAgents = max
+				// ponytail: rewrite as remove + add; the entry moves to the end of the list.
+				if err := config.RemoveMachine(m.Name); err != nil {
+					return err
+				}
+				if err := config.AddMachine(m); err != nil {
+					return err
+				}
+				return Print(cmd, fmt.Sprintf("%s: at most %d agents (0: no limit)", m.Name, max), m)
+			}
+			if p, _ := cmd.Flags().GetBool("prompt"); p {
+				return holdOpen(cmd, false, func() error {
+					n, err := readLine(cmd, bufio.NewReader(cmd.InOrStdin()), "most agents on "+args[0]+" at once (0: no limit): ")
+					fmt.Fprintln(cmd.OutOrStdout())
+					if err != nil {
+						return err
+					}
+					return set(n)
+				})
+			}
+			return set(args[1])
+		},
+	}
+	limit.Flags().Bool("prompt", false, "ask for the number (the dashboard's Agent limit)")
 	sshCmd := &cobra.Command{
 		Use:   "ssh <name> [command...]",
 		Short: "Open a tab logged in to an Owned Machine (e.g. to log in to a CLI there)",
@@ -100,7 +201,7 @@ func init() {
 		},
 	}
 	sshCmd.Flags().SetInterspersed(false)
-	machine.AddCommand(add, ls, rm, sshCmd)
+	machine.AddCommand(add, ls, rm, limit, sshCmd)
 	root.AddCommand(machine)
 }
 
@@ -180,4 +281,19 @@ func offerInstall(cmd *cobra.Command, c remote.Conn, info remote.Info, miss []st
 		return info, fmt.Errorf("install on %s failed: %s", c.Name, firstLine(err))
 	}
 	return remote.Probe(c)
+}
+
+// machineEmpty refuses to forget a Machine that still has Agents: their
+// work would be stranded there.
+func machineEmpty(name string) error {
+	recs, err := agent.List()
+	if err != nil {
+		return err
+	}
+	for _, r := range recs {
+		if r.Machine == name {
+			return fmt.Errorf("%s still runs %s: move it (sirb move %s --to laptop) or remove it (sirb rm %s) first", name, r.Name, r.Name, r.Name)
+		}
+	}
+	return nil
 }

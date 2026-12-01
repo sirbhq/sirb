@@ -8,6 +8,9 @@ Owned Machines: run Agents on your own servers over SSH.
 
 ### Added
 
+- Add a server by its address alone: `user@ip` or `user@host:port`, no `~/.ssh/config` entry needed.
+- Manage servers from the dashboard: `a` adds one; right-click one in the Fleet panel to open a shell, set its Agent limit or remove it (`sirb machine limit`; `machine rm` refuses while Agents run there).
+- `sirb move <agent> --to laptop` (or right-click → Move to laptop) moves an Agent off a server with its work and conversation.
 - Notifications when an Agent finishes ("api-tests finished: Fix the login bug") and when its Machine stops answering ("api-tests is lost"); "needs you" now says what the Agent is working on.
 
 - `sirb machine add|ls|rm|ssh`: add your own Linux or macOS servers. sirb uses your `ssh` and its config, checks each server for git 2.40+ and tmux 3.3+ and says what is missing (an unknown host key too: accept it once with `ssh <target>`), offers to install git or tmux only when you say yes, and copies itself there as the Machine Helper.

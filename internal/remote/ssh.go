@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -17,7 +18,26 @@ import (
 
 type Conn struct{ Name, Target string }
 
-func Dial(m config.Machine) Conn { return Conn{Name: m.Name, Target: m.SSH} }
+func Dial(m config.Machine) Conn { return Conn{Name: m.Name, Target: target(m.SSH)} }
+
+var hostPort = regexp.MustCompile(`^([^:/\[\]]+|[^:/]*\[[^\]]+\]):([0-9]{1,5})$`)
+
+// target turns "user@host:port" (port given) into the ssh:// form that both
+// ssh and git take; anything else (user@host, an ~/.ssh/config alias) is kept.
+func target(s string) string {
+	if hostPort.MatchString(s) {
+		return "ssh://" + s
+	}
+	return s
+}
+
+// url is the git URL of path, relative to the Machine's home.
+func (c Conn) url(path string) string {
+	if strings.HasPrefix(c.Target, "ssh://") {
+		return c.Target + "/~/" + path
+	}
+	return c.Target + ":" + path
+}
 
 // SSHBinary is $SIRB_SSH, else ssh.
 func SSHBinary() string {

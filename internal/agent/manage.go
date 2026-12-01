@@ -162,8 +162,14 @@ func ResumeWarn(c *tmux.Client, id string, warn io.Writer) error { return Resume
 func ResumeOn(c *tmux.Client, id, on string, warn io.Writer) error {
 	if rec, err := Load(id); err == nil && rec.State == Lost {
 		return RestartOn(c, id, on, warn)
-	} else if err == nil && on != "" {
-		return fmt.Errorf("%s is not lost: --on only picks where a lost Agent restarts", id)
+	} else if err == nil && on != "" && rec.State == Stopped && rec.Remote() && on != rec.Machine {
+		// A move: its latest work and conversation first, then start it on `on`.
+		if err := FetchRemote(rec); err != nil {
+			return err
+		}
+		return RestartOn(c, id, on, warn)
+	} else if err == nil && on != "" && on != rec.Machine {
+		return fmt.Errorf("%s is not lost: --on only picks where a lost Agent restarts, or where a stopped Agent on a server moves", id)
 	}
 	return ResumeWith(c, id, nil)
 }

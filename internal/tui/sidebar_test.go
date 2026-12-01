@@ -310,3 +310,26 @@ func TestSidebarResumeNote(t *testing.T) {
 		t.Fatalf("view:\n%s", v)
 	}
 }
+
+// A right click on a Fleet Machine opens its menu; a opens Add server.
+func TestSidebarMachineMenu(t *testing.T) {
+	var calls []string
+	m := loaded(t, Actions{
+		MachineMenu: func(name string, x, y int) error { calls = append(calls, "menu "+name); return nil },
+		AddMachine:  func() error { calls = append(calls, "add"); return nil },
+	})
+	lines := strings.Split(m.View(), "\n")
+	y := -1
+	for i, l := range lines {
+		if strings.Contains(l, "1/3 agents") { // homebox's count line
+			y = i
+		}
+	}
+	m, cmd := step(t, m, tea.MouseMsg{X: 3, Y: y, Button: tea.MouseButtonRight, Action: tea.MouseActionPress})
+	cmd()
+	_, cmd = step(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	cmd()
+	if strings.Join(calls, ",") != "menu homebox,add" {
+		t.Fatalf("calls = %v", calls)
+	}
+}

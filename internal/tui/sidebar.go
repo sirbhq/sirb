@@ -31,9 +31,12 @@ type Actions struct {
 	Title  func(id string) error                 // t: name the highlighted Agent or tab
 	// Menu is a right click at pane cell x, y: on a row (id, now selected),
 	// or on no row (id "").
-	Menu   func(id string, x, y int) error
-	Select func(id string) error // on every move: remember the highlighted Agent
-	Quit   func() error          // q: detach the dashboard (Agents keep running)
+	Menu func(id string, x, y int) error
+	// MachineMenu is a right click on an Owned Machine in the Fleet panel.
+	MachineMenu func(name string, x, y int) error
+	AddMachine  func() error          // a: add a server
+	Select      func(id string) error // on every move: remember the highlighted Agent
+	Quit        func() error          // q: detach the dashboard (Agents keep running)
 }
 
 // MachineLoad is an Owned Machine for the Fleet panel. Reachable is false
@@ -195,11 +198,8 @@ func (m Sidebar) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.act.Quit != nil {
 				return m, func() tea.Msg { return doneMsg{err: m.act.Quit()} }
 			}
-		case "n", "c":
-			fn := m.act.New
-			if msg.String() == "c" {
-				fn = m.act.Shell
-			}
+		case "n", "c", "a":
+			fn := map[string]func() error{"n": m.act.New, "c": m.act.Shell, "a": m.act.AddMachine}[msg.String()]
 			if fn != nil {
 				return m, func() tea.Msg { return doneMsg{err: fn()} }
 			}
@@ -218,6 +218,9 @@ func (m Sidebar) click(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	k := m.rowAt(msg.Y)
 	right := msg.Button == tea.MouseButtonRight
 	if k < 0 {
+		if name, menu := m.machineAt(msg.Y), m.act.MachineMenu; right && name != "" && menu != nil {
+			return m, func() tea.Msg { return doneMsg{err: menu(name, msg.X, msg.Y)} }
+		}
 		if menu := m.act.Menu; right && menu != nil {
 			return m, func() tea.Msg { return doneMsg{err: menu("", msg.X, msg.Y)} }
 		}
@@ -243,9 +246,15 @@ func (m Sidebar) click(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 }
 
+// machineAt is the Owned Machine whose Fleet block View draws on line y, or "".
+func (m Sidebar) machineAt(y int) string {
+	lines, cur, machines := m.render()
+	return machines[y+m.top(len(lines), cur)]
+}
+
 // rowAt is the index in m.recs of the row View draws on line y, or -1.
 func (m Sidebar) rowAt(y int) int {
-	lines, cur := m.render()
+	lines, cur, _ := m.render()
 	y += m.top(len(lines), cur)
 	line := 1 // WORKSPACES
 	for i := 0; i < len(m.recs); {
@@ -343,7 +352,7 @@ func bar(pct float64) string {
 // View is render's lines, scrolled to keep the highlighted row on screen
 // when they are taller than the pane.
 func (m Sidebar) View() string {
-	lines, cur := m.render()
+	lines, cur, _ := m.render()
 	top := m.top(len(lines), cur)
 	if m.height > 0 && len(lines) > m.height {
 		lines = lines[top : top+m.height]
@@ -360,9 +369,10 @@ func (m Sidebar) top(n, cur int) int {
 	return max(0, min(cur-m.height/3, n-m.height))
 }
 
-// render is every line of the sidebar and the line of the highlighted row.
-func (m Sidebar) render() ([]string, int) {
-	cur := 0
+// render is every line of the sidebar, the line of the highlighted row, and
+// the Owned Machine each Fleet line belongs to.
+func (m Sidebar) render() ([]string, int, map[int]string) {
+	cur, machines := 0, map[int]string{}
 	var b []string
 	b = append(b, m.line(styleHeader.Render("WORKSPACES"), ""))
 	if len(m.recs) == 0 {
@@ -425,7 +435,9 @@ func (m Sidebar) render() ([]string, int) {
 	}
 	b = append(b, m.line(fmt.Sprintf("  %d %s", count["laptop"]+count[""], plural(count["laptop"]+count[""])), ""))
 	for _, o := range m.owned {
+		first := len(b)
 		if !o.Reachable {
+			machines[first] = o.Name
 			b = append(b, m.line(o.Name+"  "+styleDim.Render("unreachable"), ""))
 			continue
 		}
@@ -439,8 +451,11 @@ func (m Sidebar) render() ([]string, int) {
 			w = "agents"
 		}
 		b = append(b, m.line(fmt.Sprintf("  %s %s", n, w), ""))
+		for l := first; l < len(b); l++ {
+			machines[l] = o.Name
+		}
 	}
-	b = append(b, "", m.line(styleDim.Render("c shell · n agent · q quit"), ""))
+	b = append(b, "", m.line(styleDim.Render("n agent · c shell · a server"), ""))
 	if m.note != "" {
 		for _, l := range strings.Split(ansi.Wrap(m.note, m.width-2, " "), "\n") {
 			b = append(b, m.line(styleDim.Render(l), ""))
@@ -449,7 +464,7 @@ func (m Sidebar) render() ([]string, int) {
 	if m.err != "" {
 		b = append(b, "", m.line(styleError.Render(ansi.Truncate(m.err, m.width-2, "…")), ""))
 	}
-	return b, cur
+	return b, cur, machines
 }
 
 // fleetBars is a Machine's name and its mem, cpu and disk bars.

@@ -203,7 +203,14 @@ func (h *Helper) Status() (Status, error) {
 	return st, nil
 }
 
-func (h *Helper) Stop(id string) error { return agent.Stop(h.Tmux, id) }
+// Stop saves a Checkpoint and the conversation first, so a move (or a
+// restart elsewhere) continues from this moment, then stops the Agent.
+func (h *Helper) Stop(id string) error {
+	if rec, err := agent.Load(id); err == nil {
+		agent.SaveCheckpoint(rec) // best effort: Stop still commits the Worktree
+	}
+	return agent.Stop(h.Tmux, id)
+}
 
 // ResumeReq is read as JSON on stdin by `sirb helper resume`; empty stdin is
 // no Login.

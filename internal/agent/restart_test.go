@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -376,5 +377,39 @@ func TestRestartOnOldCopyRefused(t *testing.T) {
 	}
 	if got := reload(t, old); !reflect.DeepEqual(got, old) {
 		t.Fatalf("record\n%+v\nwant\n%+v", got, old)
+	}
+}
+
+// A stopped Agent on a server moves to the laptop: fetched first, then
+// restarted there with its conversation; the server copy is Abandoned.
+func TestMoveStoppedToLaptop(t *testing.T) {
+	e := newEnv(t)
+	onMachine(t, sirbBin)
+	argvClaude(t)
+	old := lostAgent(t, e, true)
+	if err := Update(old.ID(), func(cur *Record) { cur.State = Stopped }); err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(os.Getenv("HOME"), 0o755)
+	home := t.TempDir()
+	oldHome := sessionHome
+	sessionHome = func() (string, error) { return home, nil }
+	t.Cleanup(func() { sessionHome = oldHome })
+	if err := ResumeOn(e.tm, old.ID(), config.Laptop, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	got := reload(t, old)
+	if got.Machine != config.Laptop || !slices.Contains(got.Abandoned, old.Machine) {
+		t.Fatalf("record = %+v", got)
+	}
+	if argv := argvOn(t, os.Getenv("HOME")); !strings.Contains(argv, "--continue") {
+		t.Fatalf("argv = %q", argv)
+	}
+	// A stopped laptop Agent has nowhere to move from.
+	if err := Update(old.ID(), func(cur *Record) { cur.State = Stopped }); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResumeOn(e.tm, old.ID(), "homebox", io.Discard); err == nil || !strings.Contains(err.Error(), "not lost") {
+		t.Fatalf("err = %v", err)
 	}
 }

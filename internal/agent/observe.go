@@ -437,6 +437,11 @@ var sessionHome = os.UserHomeDir
 // move, to refs/sirb/sessions/<name>. A remote Agent is the Machine Helper's to
 // checkpoint; a missing Worktree has nothing left to save.
 func saveCheckpoint(rec Record) error {
+	return SaveCheckpoint(rec)
+}
+
+// SaveCheckpoint is saveCheckpoint, for the Helper to call before a stop.
+func SaveCheckpoint(rec Record) error {
 	if rec.Worktree == "" || rec.Remote() || rec.State == Stopped {
 		return nil
 	}

@@ -30,7 +30,7 @@ func PushBase(c Conn, root, ws, agent, base string) error {
 	if _, err := c.Run(nil, "git", "init", "--bare", "-q", RepoPath(ws)); err != nil {
 		return err
 	}
-	_, err := c.git(root, "push", "-q", c.Target+":"+RepoPath(ws), "+"+base+":refs/sirb/base/"+agent)
+	_, err := c.git(root, "push", "-q", c.url(RepoPath(ws)), "+"+base+":refs/sirb/base/"+agent)
 	return err
 }
 
@@ -59,7 +59,7 @@ func results(agent string) []string {
 
 // fetch fetches each of src into dst. Only the first is required.
 func (c Conn) fetch(root, ws string, src, dst []string) error {
-	url := c.Target + ":" + RepoPath(ws)
+	url := c.url(RepoPath(ws))
 	for i, r := range src {
 		_, err := c.git(root, "fetch", "-q", url, "+"+r+":"+dst[i])
 		if err != nil && (i == 0 || !strings.Contains(err.Error(), "couldn't find remote ref")) {

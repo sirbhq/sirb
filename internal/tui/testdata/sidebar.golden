@@ -25,4 +25,4 @@
    1/3 agents
  gcp-1  unreachable
 
- c shell · n agent · q quit
+ n agent · c shell · a server

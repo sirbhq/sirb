@@ -176,6 +176,22 @@ func sidebarActions(tm *tmux.Client) tui.Actions {
 			_, err = tm.Run(sidebarMenu(sirb, os.Getenv("TMUX_PANE"), rec, x, y, tmux.AtLeast(3, 5))...)
 			return err
 		},
+		MachineMenu: func(name string, x, y int) error {
+			sirb, err := agent.SirbBinary()
+			if err != nil {
+				return err
+			}
+			_, err = tm.Run(machineMenu(sirb, os.Getenv("TMUX_PANE"), name, x, y, tmux.AtLeast(3, 5))...)
+			return err
+		},
+		AddMachine: func() error {
+			sirb, err := agent.SirbBinary()
+			if err != nil {
+				return err
+			}
+			_, err = tm.Run("display-popup", "-E", "-w", "72", "-h", "16", shellQuote(sirb)+" machine add --prompt")
+			return err
+		},
 		Select: dash.SetSelected,
 	}
 }
