@@ -54,7 +54,7 @@ func RestartOn(c *tmux.Client, id, on string, warn io.Writer) (err error) {
 	var rec Record
 	if err := update(id, func(cur *Record) func() error {
 		// A stopped server Agent may be moved: restarted on another Machine.
-		if cur.State != Lost && !(cur.State == Stopped && cur.Remote() && on != "") {
+		if cur.State != Lost && !(cur.State == Stopped && on != "") {
 			return func() error { return fmt.Errorf("%s is %s, not lost", id, cur.State) }
 		}
 		if cur.Restarting != "" && claimLive(cur.Restarting) {
@@ -115,7 +115,10 @@ func RestartOn(c *tmux.Client, id, on string, warn io.Writer) (err error) {
 	}
 	next := rec
 	next.Machine, next.State, next.Detected, next.Seen, next.SubAgents = on, Working, "", false, 0
-	next.Abandoned, next.UpdatedAt = append(slices.Clone(rec.Abandoned), rec.Machine), time.Now()
+	next.Abandoned, next.UpdatedAt = slices.Clone(rec.Abandoned), time.Now()
+	if rec.Remote() {
+		next.Abandoned = append(next.Abandoned, rec.Machine)
+	}
 	task := strings.TrimSuffix(rec.Task, RestartNote)
 	var resumed bool
 	var undo func() error
@@ -149,6 +152,13 @@ func RestartOn(c *tmux.Client, id, on string, warn io.Writer) (err error) {
 	}
 	if err != nil {
 		return errors.Join(err, undo())
+	}
+	if !rec.Remote() {
+		// Moved off the laptop: its work is in the Checkpoint the server
+		// started from. The branch stays; fetches from the server update it.
+		if _, err := git(rec.Root, "worktree", "remove", "--force", rec.Worktree); err != nil {
+			fmt.Fprintf(warn, "the old Worktree %s was left: %v\n", rec.Worktree, err)
+		}
 	}
 	if rec.PaneID != "" {
 		if panes, err := c.Panes(); err == nil && panes[rec.PaneID].Agent == id {

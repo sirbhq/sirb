@@ -8,6 +8,7 @@ Owned Machines: run Agents on your own servers over SSH.
 
 ### Added
 
+- `sirb move` (and right-click → Move to <server>) also moves an Agent from the laptop to a server, with its uncommitted work and conversation.
 - Adding a server offers to log in to Claude Code once for all your servers (`claude setup-token`, saved in the keychain).
 - Copying text in sirb's tmux (mouse drag, double or triple click) now reaches the system clipboard (pbcopy, wl-copy or xclip).
 - `machine add` installs on the server the Agent CLIs you have on the laptop, and the Fleet panel shows an empty server's memory, disk and CPU instead of "unreachable".

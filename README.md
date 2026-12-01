@@ -48,7 +48,7 @@ Without the dashboard, everything is a plain command. For scripts, `--json` work
 | `sirb rm <agent>` | Stop an Agent and delete its Worktree; the branch is kept (`--delete-branch` removes it too, but refuses while the branch has work not merged into your current branch; `--force` overrides. For an Agent whose Machine can't be reached, `rm` needs `--force`) |
 | `sirb fleet` | Show each Machine's load and whether it is Full |
 | `sirb machine add\|ls\|rm\|limit\|ssh` | Manage Owned Machines; `ssh` opens a tab logged in to one |
-| `sirb move <agent> --to <machine\|laptop>` | Move an Agent from a server to the laptop or another server, with its work and conversation |
+| `sirb move <agent> --to <machine\|laptop>` | Move an Agent between the laptop and your servers, with its work (uncommitted edits included) and conversation. On the laptop, its Worktree is removed after the move; its branch stays |
 | `sirb auth add\|ls\|rm <cli>` | Manage Provider Logins |
 | `sirb overview` | Full-screen table of every Agent |
 | `sirb version` | Print the version |
@@ -99,7 +99,7 @@ sirb new claude "add api tests" --on homebox
 
 `machine add` checks the server, offers to install git or tmux if they are missing (with apt-get, dnf or brew, and only if you say yes), copies sirb there as the Machine Helper, and installs each Agent CLI you have on the laptop that the server lacks. If you use Claude Code and have no Claude Provider Login saved, it then offers to log you in: it runs `claude setup-token` on the laptop (your browser opens) and saves the token in your keychain, so every Claude Code Agent on your servers uses it. The token never goes to a server's disk. For the other CLIs, save a login with `sirb auth add <cli>`. sirb never stops, deletes or reconfigures your servers.
 
-The address is `user@ip`, `user@host:port` for a non-standard port, or a name from `~/.ssh/config`. In the dashboard, `a` adds a server; right-click one in the Fleet panel to open a shell on it, set its Agent limit or remove it, and right-click an Agent on a server to move it to the laptop. `machine rm` only forgets the server, and refuses while Agents still run there.
+The address is `user@ip`, `user@host:port` for a non-standard port, or a name from `~/.ssh/config`. In the dashboard, `a` adds a server; right-click one in the Fleet panel to open a shell on it, set its Agent limit or remove it, and right-click an Agent to move it: from a server to the laptop, or from the laptop to any of your servers. `machine rm` only forgets the server, and refuses while Agents still run there.
 
 - **Placement.** Without `--on`, an Agent starts on the laptop unless the laptop is Full or short of Headroom. Then it goes to the first Owned Machine, in the order you added them, that is not Full and not at its Agent Limit (`--max-agents`, 0 = none). Servers are only asked when the laptop is skipped. If nothing has room, the Agent starts on the laptop with a warning. Running Agents are never moved.
 - **Code and results.** sirb pushes your code to the server with git over ssh and fetches the Agent's work back to `sirb/<agent>`, so `diff` and `merge` work as for a local Agent. Extra Files and your Agent Profile (e.g. `~/.claude/CLAUDE.md`) go along. MCP servers with secrets in their config go only when listed in the global config under `[sync] mcp = [...]`.

@@ -11,7 +11,7 @@ func init() {
 	var popup bool
 	cmd := &cobra.Command{
 		Use:   "move <agent> --to <machine|laptop>",
-		Short: "Move an Agent on a server to the laptop or another server, keeping its work and conversation",
+		Short: "Move an Agent to the laptop or to a server, keeping its work and conversation",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			run := func() error {
@@ -23,7 +23,11 @@ func init() {
 				if err != nil {
 					return err
 				}
-				cmd.Printf("moving %s from %s to %s…\n", rec.Name, rec.Machine, to)
+				from := rec.Machine
+				if !rec.Remote() {
+					from = "laptop"
+				}
+				cmd.Printf("moving %s from %s to %s…\n", rec.Name, from, to)
 				if rec.State != agent.Stopped && rec.State != agent.Lost {
 					if err := agent.Stop(tm, rec.ID()); err != nil {
 						return err

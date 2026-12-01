@@ -405,11 +405,50 @@ func TestMoveStoppedToLaptop(t *testing.T) {
 	if argv := argvOn(t, os.Getenv("HOME")); !strings.Contains(argv, "--continue") {
 		t.Fatalf("argv = %q", argv)
 	}
-	// A stopped laptop Agent has nowhere to move from.
+	// Its old server still holds a copy: moving back there is refused.
 	if err := Update(old.ID(), func(cur *Record) { cur.State = Stopped }); err != nil {
 		t.Fatal(err)
 	}
-	if err := ResumeOn(e.tm, old.ID(), "homebox", io.Discard); err == nil || !strings.Contains(err.Error(), "not lost") {
+	if err := ResumeOn(e.tm, old.ID(), "homebox", io.Discard); err == nil || !strings.Contains(err.Error(), "old copy") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A stopped laptop Agent moves to a server with its uncommitted work and
+// conversation; its laptop Worktree goes, its branch stays.
+func TestMoveLaptopToServer(t *testing.T) {
+	e, spare := restartEnv(t)
+	r, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "fix it", On: config.Laptop, Tmux: e.tm, SirbPath: sirbBin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Stop(e.tm, r.ID()); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(r.Worktree, "wip.txt"), "half done\n", 0o644)
+	home := t.TempDir()
+	oldHome := sessionHome
+	sessionHome = func() (string, error) { return home, nil }
+	t.Cleanup(func() { sessionHome = oldHome })
+	os.MkdirAll(filepath.Dir(filepath.Join(home, claudeKey(r.Worktree))), 0o755)
+	writeFile(t, filepath.Join(home, claudeKey(r.Worktree)), `{"cwd":"`+r.Worktree+`"}`+"\n", 0o644)
+	if err := ResumeOn(e.tm, r.ID(), "spare", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	got := reload(t, r)
+	if got.Machine != "spare" || len(got.Abandoned) != 0 || !strings.HasPrefix(got.Worktree, spare) {
+		t.Fatalf("record = %+v", got)
+	}
+	if b, err := os.ReadFile(filepath.Join(got.Worktree, "wip.txt")); err != nil || string(b) != "half done\n" {
+		t.Fatalf("wip on server: %q %v", b, err)
+	}
+	if argv := argvOn(t, spare); !strings.Contains(argv, "--continue") {
+		t.Fatalf("argv = %q", argv)
+	}
+	if _, err := os.Stat(r.Worktree); !os.IsNotExist(err) {
+		t.Fatalf("laptop Worktree left: %v", err)
+	}
+	if sh(t, e.root, "git", "branch", "--list", r.Branch) == "" {
+		t.Fatal("branch deleted")
 	}
 }

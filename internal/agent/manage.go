@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sirbhq/sirb/internal/adapter"
+	"github.com/sirbhq/sirb/internal/config"
 	"github.com/sirbhq/sirb/internal/gitx"
 	"github.com/sirbhq/sirb/internal/remote"
 	"github.com/sirbhq/sirb/internal/tmux"
@@ -165,6 +167,13 @@ func ResumeOn(c *tmux.Client, id, on string, warn io.Writer) error {
 	} else if err == nil && on != "" && rec.State == Stopped && rec.Remote() && on != rec.Machine {
 		// A move: its latest work and conversation first, then start it on `on`.
 		if err := FetchRemote(rec); err != nil {
+			return err
+		}
+		return RestartOn(c, id, on, warn)
+	} else if err == nil && on != "" && on != config.Laptop && rec.State == Stopped && !rec.Remote() && !rec.Plain() {
+		// A move off the laptop: commit its Worktree and save its
+		// conversation to the refs a restart reads, then start it on `on`.
+		if err := saveForMove(rec); err != nil {
 			return err
 		}
 		return RestartOn(c, id, on, warn)
@@ -429,4 +438,33 @@ func dropKept(rec Record) {
 		cmd.Stdin = strings.NewReader(in.String())
 		cmd.Run()
 	}
+}
+
+// saveForMove commits a stopped laptop Agent's Worktree to its Checkpoint
+// and its CLI's conversation to refs/sirb/sessions/<name>, as a server does
+// before a stop, so RestartOn carries both.
+func saveForMove(rec Record) error {
+	if _, _, err := gitx.CheckpointRef(rec.Worktree, rec.Name); err != nil {
+		return fmt.Errorf("checkpoint %s: %w", rec.ID(), err)
+	}
+	cli := rec.CLI
+	if cli == Shell {
+		cli = rec.Detected
+	}
+	ad, err := adapter.Get(cli)
+	if err != nil {
+		return nil // a shell tab: no conversation to carry
+	}
+	home, err := sessionHome()
+	if err != nil {
+		return err
+	}
+	files, err := ad.SaveSession(home, rec.Worktree)
+	if errors.Is(err, adapter.ErrNoSession) {
+		return nil
+	}
+	if err == nil {
+		_, err = gitx.SessionRef(rec.Worktree, rec.Name, files)
+	}
+	return err
 }

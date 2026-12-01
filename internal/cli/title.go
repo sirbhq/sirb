@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sirbhq/sirb/internal/agent"
+	"github.com/sirbhq/sirb/internal/config"
 	"github.com/spf13/cobra"
 )
 
@@ -93,7 +94,13 @@ func sidebarMenu(sirb, pane string, rec *agent.Record, x, y int, mouse bool) []s
 		args = append(args,
 			"Rename", "r", "display-popup -E -w 72 -h 6 "+menuQuote(shellQuote(sirb)+" title --prompt "+rec.ID(), 1))
 		if rec.Remote() {
-			args = append(args, "Move to laptop", "l", popup(sirb, "move "+rec.ID()+" --to laptop --popup", "72", "8"))
+			args = append(args, "Move to laptop", "l", popup(sirb, "move "+rec.ID()+" --to laptop --popup", "72", "12"))
+		} else if !rec.Plain() {
+			if g, err := config.LoadGlobal(); err == nil {
+				for _, m := range g.Machines { // names are [a-z0-9-]: safe in a menu
+					args = append(args, "Move to "+m.Name, "", popup(sirb, "move "+rec.ID()+" --to "+m.Name+" --popup", "72", "12"))
+				}
+			}
 		}
 		args = append(args, "Close", "c", run("rm "+rec.ID()+" >/dev/null"))
 	}
