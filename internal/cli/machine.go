@@ -244,7 +244,7 @@ var cliInstall = adapter.Adapter.Install
 // lacks, so it is set up like the laptop. A failure is only a warning: sirb
 // tries again when an Agent starts there.
 func installCLIs(cmd *cobra.Command, c remote.Conn) {
-	out := cmd.ErrOrStderr()
+	out, installed := cmd.ErrOrStderr(), false
 	for _, ad := range adapter.All() {
 		b := ad.Binary()
 		if _, err := agent.FindBinary(b); err != nil {
@@ -260,8 +260,16 @@ func installCLIs(cmd *cobra.Command, c remote.Conn) {
 		if err := x.Run(); err != nil {
 			fmt.Fprintf(out, "could not install %s on %s (%s); sirb tries again when an Agent starts there\n", b, c.Name, firstLine(err))
 		}
+		installed = true
+	}
+	if installed { // the installers' user-space bin, so `claude` works in a shell there
+		c.Run(nil, "sh", "-c", pathLine)
 	}
 }
+
+// pathLine puts ~/.local/bin on PATH in the Machine's shell startup files,
+// once, as the CLI installers ask you to.
+const pathLine = `for f in ~/.profile ~/.bashrc; do grep -qs '.local/bin' $f || echo 'export PATH="$HOME/.local/bin:$PATH"' >> $f; done`
 
 // firstLine is the first non-empty line of err's text.
 func firstLine(err error) string {

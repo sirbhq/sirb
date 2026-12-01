@@ -169,4 +169,7 @@ func TestAddInstallsLaptopCLIs(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(remoteHome, "installed")); string(b) != "codex\n" {
 		t.Fatalf("installed %q", b)
 	}
+	if b, _ := os.ReadFile(filepath.Join(remoteHome, ".profile")); !strings.Contains(string(b), ".local/bin") {
+		t.Fatalf(".profile %q", b)
+	}
 }
