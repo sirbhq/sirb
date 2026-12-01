@@ -333,3 +333,19 @@ func TestSidebarMachineMenu(t *testing.T) {
 		t.Fatalf("calls = %v", calls)
 	}
 }
+
+// tmux 3.8 draws pane output over an open menu: hold new data while one is up.
+func TestSidebarHoldsWhileMenuOpen(t *testing.T) {
+	m := loaded(t, Actions{Menu: func(string, int, int) error { return nil }})
+	m, _ = step(t, m, tea.MouseMsg{X: 1, Y: 20, Button: tea.MouseButtonRight, Action: tea.MouseActionPress})
+	before := m.View()
+	m, _ = step(t, m, dataMsg{recs: fleet()[:1]})
+	if m.View() != before {
+		t.Fatal("redrew under the menu")
+	}
+	m, _ = step(t, m, tea.KeyMsg{Type: tea.KeyDown})
+	m, _ = step(t, m, dataMsg{recs: fleet()[:1]})
+	if len(m.recs) != 1 {
+		t.Fatal("still holding after a key")
+	}
+}

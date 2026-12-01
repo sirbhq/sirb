@@ -62,7 +62,14 @@ type Sidebar struct {
 	height int // 0 until the first WindowSizeMsg: draw everything
 	err    string
 	note   string // the last action's note, e.g. where a lost Agent restarted
+	// menuAt is when a right click opened a tmux menu: tmux 3.8 lets a pane's
+	// output draw over an open menu, so new data waits until the next click
+	// or key (the menu has closed by then), or menuHold.
+	menuAt time.Time
 }
+
+// ponytail: tmux has no "menu open" format; a menu left open past this gets drawn over.
+const menuHold = 30 * time.Second
 
 type (
 	tickMsg struct{}
@@ -141,6 +148,9 @@ func (m Sidebar) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tickMsg:
 		return m, tea.Batch(m.refresh(), tick())
 	case dataMsg:
+		if !m.menuAt.IsZero() && time.Since(m.menuAt) < menuHold {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.err = msg.err.Error()
 			return m, nil
@@ -165,6 +175,7 @@ func (m Sidebar) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		return m.click(msg)
 	case tea.KeyMsg:
+		m.menuAt = time.Time{}
 		switch msg.String() {
 		case "up", "k":
 			if m.cursor > 0 {
@@ -217,6 +228,10 @@ func (m Sidebar) click(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 	k := m.rowAt(msg.Y)
 	right := msg.Button == tea.MouseButtonRight
+	m.menuAt = time.Time{}
+	if right {
+		m.menuAt = time.Now()
+	}
 	if k < 0 {
 		if name, menu := m.machineAt(msg.Y), m.act.MachineMenu; right && name != "" && menu != nil {
 			return m, func() tea.Msg { return doneMsg{err: menu(name, msg.X, msg.Y)} }
