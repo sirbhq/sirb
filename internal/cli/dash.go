@@ -189,7 +189,7 @@ func sidebarActions(tm *tmux.Client) tui.Actions {
 			if err != nil {
 				return err
 			}
-			_, err = tm.Run("display-popup", "-E", "-w", "72", "-h", "16", shellQuote(sirb)+" machine add --prompt")
+			_, err = tm.Run("display-popup", "-E", "-w", addW, "-h", addH, shellQuote(sirb)+" machine add --prompt")
 			return err
 		},
 		Select: dash.SetSelected,

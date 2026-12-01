@@ -8,6 +8,8 @@ Owned Machines: run Agents on your own servers over SSH.
 
 ### Added
 
+- Adding a server offers to log in to Claude Code once for all your servers (`claude setup-token`, saved in the keychain).
+- Copying text in sirb's tmux (mouse drag, double or triple click) now reaches the system clipboard (pbcopy, wl-copy or xclip).
 - `machine add` installs on the server the Agent CLIs you have on the laptop, and the Fleet panel shows an empty server's memory, disk and CPU instead of "unreachable".
 - Add a server by its address alone: `user@ip` or `user@host:port`, no `~/.ssh/config` entry needed.
 - Manage servers from the dashboard: `a` adds one; right-click one in the Fleet panel to open a shell, set its Agent limit or remove it (`sirb machine limit`; `machine rm` refuses while Agents run there).

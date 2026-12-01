@@ -93,11 +93,11 @@ func sidebarMenu(sirb, pane string, rec *agent.Record, x, y int, mouse bool) []s
 		args = append(args,
 			"Rename", "r", "display-popup -E -w 72 -h 6 "+menuQuote(shellQuote(sirb)+" title --prompt "+rec.ID(), 1))
 		if rec.Remote() {
-			args = append(args, "Move to laptop", "l", popup(sirb, "move "+rec.ID()+" --to laptop --popup", 8))
+			args = append(args, "Move to laptop", "l", popup(sirb, "move "+rec.ID()+" --to laptop --popup", "72", "8"))
 		}
 		args = append(args, "Close", "c", run("rm "+rec.ID()+" >/dev/null"))
 	}
-	return append(args, "", "Add server", "a", popup(sirb, "machine add --prompt", 16))
+	return append(args, "", "Add server", "a", popup(sirb, "machine add --prompt", addW, addH))
 }
 
 // menuAt is display-menu's start, placed just under a click at pane cell x, y.
@@ -117,8 +117,8 @@ func menuAt(pane string, x, y int, mouse bool) []string {
 }
 
 // popup is a menu item's command running `sirb <args>` in a popup h lines tall.
-func popup(sirb, args string, h int) string {
-	return fmt.Sprintf("display-popup -E -w 72 -h %d ", h) + menuQuote(shellQuote(sirb)+" "+args, 1)
+func popup(sirb, args, w, h string) string {
+	return fmt.Sprintf("display-popup -E -w %s -h %s ", w, h) + menuQuote(shellQuote(sirb)+" "+args, 1)
 }
 
 // machineMenu is the right-click menu on an Owned Machine in the Fleet
@@ -126,10 +126,10 @@ func popup(sirb, args string, h int) string {
 func machineMenu(sirb, pane, name string, x, y int, mouse bool) []string {
 	return append(menuAt(pane, x, y, mouse),
 		"Open a shell on "+name, "s", "run-shell "+menuQuote(shellQuote(sirb)+" machine ssh "+name+" >/dev/null", 2),
-		"Agent limit…", "l", popup(sirb, "machine limit --prompt "+name, 6),
-		"Remove…", "x", popup(sirb, "machine rm --prompt "+name, 6),
+		"Agent limit…", "l", popup(sirb, "machine limit --prompt "+name, "72", "6"),
+		"Remove…", "x", popup(sirb, "machine rm --prompt "+name, "72", "6"),
 		"",
-		"Add server", "a", popup(sirb, "machine add --prompt", 16))
+		"Add server", "a", popup(sirb, "machine add --prompt", addW, addH))
 }
 
 // menuQuote puts s in a double-quoted tmux string for a menu item's command.
@@ -199,3 +199,7 @@ func promptTitle(cmd *cobra.Command, rec agent.Record) (string, error) {
 	}
 	return readLine(cmd, bufio.NewReader(cmd.InOrStdin()), prompt)
 }
+
+// The Add server popup is wide and tall: it shows installer output, and
+// claude setup-token's token must fit on one line to be read back.
+const addW, addH = "90%", "80%"

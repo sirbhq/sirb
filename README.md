@@ -97,7 +97,7 @@ sirb machine add homebox --ssh me@192.168.1.20 --max-agents 3
 sirb new claude "add api tests" --on homebox
 ```
 
-`machine add` checks the server, offers to install git or tmux if they are missing (with apt-get, dnf or brew, and only if you say yes), copies sirb there as the Machine Helper, and installs each Agent CLI you have on the laptop that the server lacks. Logging in to a CLI there is still yours: use a Provider Login (`sirb auth add`), or open a shell on the server and log in once. sirb never stops, deletes or reconfigures your servers.
+`machine add` checks the server, offers to install git or tmux if they are missing (with apt-get, dnf or brew, and only if you say yes), copies sirb there as the Machine Helper, and installs each Agent CLI you have on the laptop that the server lacks. If you use Claude Code and have no Claude Provider Login saved, it then offers to log you in: it runs `claude setup-token` on the laptop (your browser opens) and saves the token in your keychain, so every Claude Code Agent on your servers uses it. The token never goes to a server's disk. For the other CLIs, save a login with `sirb auth add <cli>`. sirb never stops, deletes or reconfigures your servers.
 
 The address is `user@ip`, `user@host:port` for a non-standard port, or a name from `~/.ssh/config`. In the dashboard, `a` adds a server; right-click one in the Fleet panel to open a shell on it, set its Agent limit or remove it, and right-click an Agent on a server to move it to the laptop. `machine rm` only forgets the server, and refuses while Agents still run there.
 

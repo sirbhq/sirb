@@ -6,15 +6,21 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/sirbhq/sirb/internal/adapter"
 	"github.com/sirbhq/sirb/internal/agent"
 	"github.com/sirbhq/sirb/internal/config"
+	"github.com/sirbhq/sirb/internal/logins"
 	"github.com/sirbhq/sirb/internal/remote"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 func init() {
@@ -40,6 +46,7 @@ func init() {
 				if err := config.AddMachine(m); err != nil {
 					return err
 				}
+				offerClaudeLogin(cmd, m.Name)
 				return Print(cmd, "added machine "+m.Name, map[string]string{"name": m.Name, "ssh": m.SSH, "os": info.OS, "arch": info.Arch})
 			}
 			if p, _ := cmd.Flags().GetBool("prompt"); p {
@@ -156,6 +163,7 @@ func init() {
 				if err := config.AddMachine(m); err != nil {
 					return err
 				}
+				offerClaudeLogin(cmd, m.Name)
 				return Print(cmd, fmt.Sprintf("%s: at most %d agents (0: no limit)", m.Name, max), m)
 			}
 			if p, _ := cmd.Flags().GetBool("prompt"); p {
@@ -333,3 +341,62 @@ func machineEmpty(name string) error {
 	}
 	return nil
 }
+
+// offerClaudeLogin asks, on a terminal, to save a Claude Code login when
+// none is saved: Agents on a server can't use the laptop's own login (it is
+// in the laptop's keychain), so sirb hands them this one when they start.
+// It stays in the laptop's keychain, never on the server's disk.
+func offerClaudeLogin(cmd *cobra.Command, machine string) {
+	f, ok := cmd.InOrStdin().(*os.File)
+	if !ok || !term.IsTerminal(int(f.Fd())) {
+		return
+	}
+	if _, err := agent.FindBinary("claude"); err != nil {
+		return
+	}
+	if _, _, saved, err := logins.Get("claude"); err != nil || saved {
+		return
+	}
+	out := cmd.ErrOrStderr()
+	in := bufio.NewReader(f)
+	fmt.Fprintf(out, "\nClaude Code on %s needs a login. Log in with your Claude account now? (Y/n) ", machine)
+	if a, _ := in.ReadString('\n'); strings.EqualFold(strings.TrimSpace(a), "n") {
+		fmt.Fprintln(out, "skipped; later: sirb auth add claude")
+		return
+	}
+	bin, _ := agent.FindBinary("claude")
+	log := filepath.Join(os.TempDir(), fmt.Sprintf("sirb-setup-token-%d", os.Getpid()))
+	defer os.Remove(log)
+	// script records what setup-token prints, so the token needn't be copied
+	// by hand (a popup's text can't be selected).
+	x := exec.Command("script", "-q", log, bin, "setup-token")
+	if runtime.GOOS == "linux" {
+		x = exec.Command("script", "-q", "-c", shellQuote(bin)+" setup-token", log)
+	}
+	x.Stdin, x.Stdout, x.Stderr = f, out, out
+	if err := x.Run(); err != nil {
+		fmt.Fprintf(out, "claude setup-token failed (%s); later: sirb auth add claude\n", firstLine(err))
+		return
+	}
+	b, _ := os.ReadFile(log)
+	tok := oauthToken.FindString(ansi.Strip(string(b)))
+	var err error
+	if tok == "" {
+		fmt.Fprint(out, "Paste the token it printed (sk-ant-oat…): ")
+		var p []byte
+		p, err = term.ReadPassword(int(f.Fd()))
+		fmt.Fprintln(out)
+		tok = strings.TrimSpace(string(p))
+	}
+	if err != nil || tok == "" {
+		fmt.Fprintln(out, "no token; later: sirb auth add claude")
+	} else if err := logins.Set("claude", logins.DefaultEnv["claude"], tok); err != nil {
+		fmt.Fprintf(out, "could not save it: %s\n", firstLine(err))
+	} else {
+		fmt.Fprintln(out, "saved: every Claude Code Agent on your servers uses this login")
+	}
+}
+
+// oauthToken is a whole setup-token token. ponytail: a token wrapped by a
+// narrow terminal is shorter than {80,} and falls back to pasting.
+var oauthToken = regexp.MustCompile(`sk-ant-oat[0-9]+-[A-Za-z0-9_-]{80,}`)

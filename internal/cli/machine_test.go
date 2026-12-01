@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/sirbhq/sirb/internal/adapter"
 	"github.com/sirbhq/sirb/internal/testenv"
 )
@@ -171,5 +172,15 @@ func TestAddInstallsLaptopCLIs(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(remoteHome, ".profile")); !strings.Contains(string(b), ".local/bin") {
 		t.Fatalf(".profile %q", b)
+	}
+}
+
+func TestOAuthTokenFromSetupTokenOutput(t *testing.T) {
+	out := "\x1b[32m✓ Long-lived token created\x1b[0m\r\n\r\n\x1b[1msk-ant-oat01-AbC_d-123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890\x1b[0m\r\n\r\nStore this token securely."
+	if got := oauthToken.FindString(ansi.Strip(out)); got != "sk-ant-oat01-AbC_d-123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890" {
+		t.Fatalf("%q", got)
+	}
+	if got := oauthToken.FindString("sk-ant-oat01-AbC_d-12345678901234567890\r\n1234"); got != "" {
+		t.Fatalf("wrapped token read: %q", got)
 	}
 }

@@ -23,6 +23,7 @@ set -g message-style "fg=default,bg=default"
 set -g message-command-style "fg=default,bg=default"
 set -g mode-style reverse
 set -g copy-mode-position-format ""
+set -s copy-command "pbcopy 2>/dev/null || wl-copy 2>/dev/null || xclip -selection clipboard"
 set -g pane-border-style "fg=colour238"
 set -g pane-active-border-style "fg=colour238"
 set -g pane-border-indicators off
