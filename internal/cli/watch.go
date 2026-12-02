@@ -20,7 +20,7 @@ func init() {
 			if err != nil {
 				return err
 			}
-			var w agent.Watcher
+			w := agent.Watcher{Restore: true}
 			var f agent.Follower
 			// Its own loop: a Machine slow to answer never holds up the
 			// local Agents. It ends with this process.

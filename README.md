@@ -53,6 +53,8 @@ Without the dashboard, everything is a plain command. For scripts, `--json` work
 | `sirb overview` | Full-screen table of every Agent |
 | `sirb version` | Print the version |
 
+If tmux or your Mac restarts, sirb reopens every Agent and tab that was running when it starts again: Agents continue their conversation, and a tab where Claude Code ran gets `claude --resume` for its own conversation. Anything you stopped stays stopped.
+
 ## Dashboard keys
 
 The dashboard uses the `ctrl+b` prefix, as herdr does.

@@ -30,11 +30,11 @@ func TestClaudeTokens(t *testing.T) {
 		t.Fatal("no session file: want ok false")
 	}
 	proj := filepath.Join(home, "projects", "-w-my-app")
-	write(filepath.Join(home, "sessions", "42.json"), `{"pid":42,"sessionId":"s1","cwd":"/w/my.app"}`)
+	write(filepath.Join(home, "sessions", "42.json"), `{"pid":42,"sessionId":"5e55a1d0-0000-4000-8000-000000000001","cwd":"/w/my.app"}`)
 	// Another session in the same folder, written later: not ours.
 	write(filepath.Join(proj, "s2.jsonl"), line("x", 999, 999, 0, 0))
 	// m1 is written twice (two content blocks): count it once.
-	cur := filepath.Join(proj, "s1.jsonl")
+	cur := filepath.Join(proj, "5e55a1d0-0000-4000-8000-000000000001.jsonl")
 	write(cur, `{"type":"user"}`+"\n"+line("m1", 2, 100, 1000, 500)+line("m1", 2, 100, 1000, 500))
 	got, ok := ClaudeTokens(42)
 	if want := (Tokens{2, 100, 1000, 500}); !ok || got != want {

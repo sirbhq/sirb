@@ -113,6 +113,7 @@ func Stop(c *tmux.Client, id string) error {
 		}
 		r.State = Stopped
 		r.Detected = ""
+		r.Vanished = false
 		r.UpdatedAt = time.Now()
 	}); err != nil {
 		return errors.Join(commitErr, err)
@@ -217,6 +218,7 @@ func ResumeWith(c *tmux.Client, id string, extraEnv map[string]string) error {
 	if _, err = openWindow(c, rec, sirb, env, func(r *Record) bool {
 		r.State = state
 		r.Detected = ""
+		r.Vanished = false
 		r.Seen = false
 		r.UpdatedAt = time.Now()
 		return true

@@ -593,3 +593,51 @@ func TestDoneNotifiesWhatFinished(t *testing.T) {
 		t.Fatalf("sends = %q", *sent)
 	}
 }
+
+// tmux (or the Mac) restarted: sirb watch reopens what was running, and a
+// tab gets its Claude conversation back. A tab the user stopped stays.
+func TestRestoreAfterServerRestart(t *testing.T) {
+	e := newEnv(t)
+	r := e.start(t, "x")
+	tab, err := StartShell(StartOpts{Dir: e.root, Name: "tab", Tmux: e.tm, SirbPath: sirbBin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := StartShell(StartOpts{Dir: e.root, Name: "kept", Tmux: e.tm, SirbPath: sirbBin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Stop(e.tm, kept.ID()); err != nil {
+		t.Fatal(err)
+	}
+	Update(tab.ID(), func(r *Record) { r.Session = "0b9c2f1e-1111-2222-3333-444455556666" })
+	e.tm.Run("kill-server")
+	var w Watcher // sirb ls on the way: marks, never reopens
+	w.Observe(e.tm, time.Now())
+	if err := e.tm.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	w = Watcher{Restore: true}
+	if err := w.Observe(e.tm, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{r.ID(), tab.ID()} {
+		if got, _ := Load(id); got.State == Stopped || got.Vanished {
+			t.Fatalf("%s not restored: %+v", id, got)
+		}
+	}
+	if got, _ := Load(kept.ID()); got.State != Stopped {
+		t.Fatalf("user-stopped tab came back: %s", got.State)
+	}
+	n, _ := Load(tab.ID())
+	for i := 0; ; i++ {
+		s, _ := e.tm.Run("capture-pane", "-p", "-t", n.PaneID)
+		if strings.Contains(s, "claude --resume 0b9c2f1e-1111-2222-3333-444455556666") {
+			break
+		}
+		if i == 50 {
+			t.Fatalf("no resume typed:\n%s", s)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}

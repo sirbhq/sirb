@@ -153,6 +153,64 @@ type Watcher struct {
 	// beforeUpdate, when set, runs between reading the records and writing a
 	// State change. Tests use it to race the watcher.
 	beforeUpdate func(id string)
+	// Restore: on the next pass, reopen the Agents and tabs whose windows
+	// vanished (sirb watch sets it when it starts, so after tmux or the Mac
+	// restarted everything comes back by itself).
+	Restore bool
+}
+
+// session keeps a shell tab's Session on the conversation its claude runs.
+func (w *Watcher) session(c *tmux.Client, r Record, change func(func(*Record) func() error) error) error {
+	pid, err := c.PanePID(r.PaneID)
+	if err != nil {
+		return err
+	}
+	ps, err := procs(pid)
+	if err != nil {
+		return err
+	}
+	var newest usage.Proc
+	for _, p := range ps {
+		if runs(p, "claude") && p.Started.After(newest.Started) {
+			newest = p
+		}
+	}
+	id, _ := usage.ClaudeSession(newest.Pid)
+	if newest.Pid == 0 || id == "" || id == r.Session {
+		return nil
+	}
+	return change(func(cur *Record) func() error { cur.Session = id; return nil })
+}
+
+// restore reopens every local Agent and tab that vanished; a tab whose
+// claude had a conversation gets `claude --resume <it>` typed in.
+// ponytail: a window closed with tmux kill-window while sirb watch was down also comes back.
+func (w *Watcher) restore(c *tmux.Client) error {
+	recs, err := List()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, r := range recs {
+		if r.State != Stopped || !r.Vanished || r.Remote() {
+			continue
+		}
+		if err := ResumeWith(c, r.ID(), nil); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", r.ID(), err))
+			continue
+		}
+		if r.CLI != Shell || r.Session == "" {
+			continue
+		}
+		if n, err := Load(r.ID()); err == nil {
+			_, err = c.Run("send-keys", "-t", n.PaneID, "-l", "claude --resume "+r.Session)
+			if err == nil {
+				_, err = c.Run("send-keys", "-t", n.PaneID, "Enter")
+			}
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Observe does one pass over every record that is not stopped. A dead pane
@@ -186,6 +244,10 @@ func (w *Watcher) Observe(c *tmux.Client, now time.Time) error {
 		if err := w.checkpointEvery(r, now); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if w.Restore {
+		w.Restore = false
+		errs = append(errs, w.restore(c))
 	}
 	for id := range w.checkpointed {
 		if !live[id] {
@@ -231,7 +293,12 @@ func (w *Watcher) observeOne(c *tmux.Client, panes map[string]tmux.PaneInfo, r R
 	}
 	// Alive means the pane exists, is not dead, and is still this Agent's:
 	// pane ids restart on a new server, so a reused id carries another tag.
-	if p, ok := panes[r.PaneID]; !ok || p.Dead || p.Agent != r.ID() {
+	if p, ok := panes[r.PaneID]; !ok || p.Agent != r.ID() {
+		return wrap(change(func(cur *Record) func() error {
+			cur.Vanished = true
+			return transition(cur, Stopped)
+		}))
+	} else if p.Dead {
 		return wrap(set(Stopped))
 	}
 	if r.Plain() {
@@ -269,6 +336,11 @@ func (w *Watcher) observeOne(c *tmux.Client, panes map[string]tmux.PaneInfo, r R
 			return nil // a plain shell: nothing to watch
 		}
 		cli = r.Detected
+		if cli == "claude" {
+			if err := w.session(c, r, change); err != nil {
+				return wrap(err)
+			}
+		}
 	}
 	// Only an Agent CLI names the work: a shell tab takes a title only while
 	// one runs in it.

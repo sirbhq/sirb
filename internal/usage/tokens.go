@@ -48,18 +48,31 @@ var notAlnum = regexp.MustCompile(`[^a-zA-Z0-9]`)
 // when that file or the transcript is missing.
 // ponytail: sub-agent transcripts are not counted.
 func ClaudeTokens(pid int) (Tokens, bool) {
+	id, cwd := ClaudeSession(pid)
+	if id == "" {
+		return Tokens{}, false
+	}
+	return transcriptTokens(filepath.Join(ClaudeHome(), "projects", notAlnum.ReplaceAllString(cwd, "-"), id+".jsonl"))
+}
+
+var sessionID = regexp.MustCompile(`^[0-9a-fA-F-]{8,64}$`)
+
+// ClaudeSession is the conversation (session ID) the claude process pid runs
+// and its directory, from ~/.claude/sessions/<pid>.json; "" when unknown.
+// The ID is only hex digits and hyphens: safe to type into a shell.
+func ClaudeSession(pid int) (id, cwd string) {
 	b, err := os.ReadFile(filepath.Join(ClaudeHome(), "sessions", fmt.Sprintf("%d.json", pid)))
 	if err != nil {
-		return Tokens{}, false
+		return "", ""
 	}
 	var s struct {
 		SessionID string `json:"sessionId"`
 		Cwd       string `json:"cwd"`
 	}
-	if json.Unmarshal(b, &s) != nil || s.SessionID == "" || s.Cwd == "" || filepath.Base(s.SessionID) != s.SessionID {
-		return Tokens{}, false
+	if json.Unmarshal(b, &s) != nil || !sessionID.MatchString(s.SessionID) || s.Cwd == "" {
+		return "", ""
 	}
-	return transcriptTokens(filepath.Join(ClaudeHome(), "projects", notAlnum.ReplaceAllString(s.Cwd, "-"), s.SessionID+".jsonl"))
+	return s.SessionID, s.Cwd
 }
 
 type transcript struct {

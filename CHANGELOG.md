@@ -8,6 +8,7 @@ Owned Machines: run Agents on your own servers over SSH.
 
 ### Added
 
+- After tmux or the Mac restarts, sirb reopens every Agent and tab that was running; a Claude Code tab comes back to its own conversation (`claude --resume <id>`).
 - The dashboard's new-Agent popup (`n`) asks where to run it when you have servers; sirb copies the repo there.
 - `sirb move` (and right-click → Move to <server>) also moves an Agent from the laptop to a server, with its uncommitted work and conversation.
 - Adding a server offers to log in to Claude Code once for all your servers (`claude setup-token`, saved in the keychain).
