@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 
 	"github.com/charmbracelet/x/ansi"
@@ -193,6 +194,20 @@ func init() {
 			if !ok {
 				return fmt.Errorf("no machine %q", args[0])
 			}
+			if x, _ := cmd.Flags().GetBool("exec"); x {
+				bin, err := exec.LookPath(remote.SSHBinary())
+				if err != nil {
+					return err
+				}
+				if err := os.MkdirAll(filepath.Join(config.Home(), "ssh"), 0o700); err != nil {
+					return err
+				}
+				return syscall.Exec(bin, append([]string{bin}, remote.Dial(m).Args(true, args[1:]...)...), os.Environ())
+			}
+			sirb, err := sirbBinary()
+			if err != nil {
+				return err
+			}
 			home, _ := os.UserHomeDir()
 			rec, err := startTab(home, "")
 			if err != nil {
@@ -202,13 +217,22 @@ func init() {
 			if err != nil {
 				return err
 			}
-			line := remote.Dial(m).Command(true, args[1:]...)
+			// The tab's shell keeps what is typed in its history: type the short
+			// command, which starts ssh itself. The leading space hides it from
+			// shells set to ignore such lines.
+			q := []string{" " + shellQuote(sirb), "machine", "ssh", "--exec"}
+			for _, a := range args {
+				q = append(q, shellQuote(a))
+			}
+			line := strings.Join(q, " ")
 			if _, err := tm.Run("send-keys", "-t", rec.PaneID, line, "Enter"); err != nil {
 				return err
 			}
 			return Print(cmd, fmt.Sprintf("%s opened on %s · attach: sirb attach %s", rec.Name, m.Name, rec.Name), map[string]any{"agent": rec})
 		},
 	}
+	sshCmd.Flags().Bool("exec", false, "run ssh in this terminal (used inside the tab)")
+	_ = sshCmd.Flags().MarkHidden("exec")
 	sshCmd.Flags().SetInterspersed(false)
 	machine.AddCommand(add, ls, rm, limit, sshCmd)
 	root.AddCommand(machine)

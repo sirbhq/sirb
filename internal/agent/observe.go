@@ -203,7 +203,7 @@ func (w *Watcher) restore(c *tmux.Client) error {
 			continue
 		}
 		if n, err := Load(r.ID()); err == nil {
-			_, err = c.Run("send-keys", "-t", n.PaneID, "-l", "claude --resume "+r.Session)
+			_, err = c.Run("send-keys", "-t", n.PaneID, "-l", " claude --resume "+r.Session) // leading space: kept out of history where the shell ignores such lines
 			if err == nil {
 				_, err = c.Run("send-keys", "-t", n.PaneID, "Enter")
 			}

@@ -146,12 +146,3 @@ func download(url string) ([]byte, error) {
 		}
 	}
 }
-
-// Command is the shell line that runs ssh with argv on the Machine.
-func (c Conn) Command(tty bool, argv ...string) string {
-	w := []string{quote(SSHBinary())}
-	for _, a := range c.Args(tty, argv...) {
-		w = append(w, quote(a))
-	}
-	return strings.Join(w, " ")
-}

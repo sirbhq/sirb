@@ -74,15 +74,15 @@ type Record struct {
 	Abandoned []string `json:"abandoned,omitempty"`
 	// Restarting is the claim ("<pid>:<nonce>") of the sirb restarting this
 	// lost Agent; another restart is refused while that pid is alive.
-	Restarting string    `json:"restarting,omitempty"`
+	Restarting string `json:"restarting,omitempty"`
 	// Session is the Claude Code conversation a shell tab's claude runs, so
 	// the tab can come back to it after a restart.
 	Session string `json:"session,omitempty"`
 	// Vanished: stopped because its tmux window disappeared (tmux or the
 	// Mac restarted), not by the user. sirb watch reopens it on start.
-	Vanished bool `json:"vanished,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	Vanished  bool      `json:"vanished,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // ID is the Agent's "<workspace>/<name>".
