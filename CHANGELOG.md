@@ -2,7 +2,7 @@
 
 All notable changes to sirb are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [v0.2.0] - 2026-11-27
+## [v0.2.0] - 2026-12-03
 
 Owned Machines: run Agents on your own servers over SSH.
 
@@ -31,6 +31,8 @@ Owned Machines: run Agents on your own servers over SSH.
 - The sidebar groups Agents by Machine, and the Fleet panel and `sirb fleet` show every Machine's load.
 
 ### Changed
+
+- Opening a shell on a server no longer leaves a long `ssh -o …` line in your shell history.
 
 - The right-click menu stays readable while the sidebar refreshes (tmux 3.8 drew pane output over it).
 - A profile file the user can't read (e.g. left by `sudo claude`) is skipped instead of stopping the whole Agent Profile sync.
