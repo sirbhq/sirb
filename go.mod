@@ -43,3 +43,5 @@ require (
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
 	golang.org/x/text v0.3.8 // indirect
 )
+
+retract v0.2.0 // git history was rewritten; use v0.2.1

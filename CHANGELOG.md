@@ -2,6 +2,10 @@
 
 All notable changes to sirb are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [v0.2.1] - 2026-12-04
+
+The same code as v0.2.0, released again after a cleanup of the git history. v0.2.0 is retracted; use v0.2.1.
+
 ## [v0.2.0] - 2026-12-03
 
 Owned Machines: run Agents on your own servers over SSH.
@@ -80,6 +84,7 @@ First internal release: the local fleet.
 - Provider Logins kept in the system keychain; per-Workspace Permission Rules and setup command in `.sirb.toml`.
 - Commands: `new`, `shell`, `title`, `ls`, `attach`, `diff`, `merge`, `stop`, `resume`, `rm`, `fleet`, `auth`, `overview`, `version`, with `--json` output.
 
+[v0.2.1]: https://github.com/sirbhq/sirb/releases/tag/v0.2.1
 [v0.2.0]: https://github.com/sirbhq/sirb/releases/tag/v0.2.0
 [v0.1.2]: https://github.com/sirbhq/sirb/releases/tag/v0.1.2
 [v0.1.1]: https://github.com/sirbhq/sirb/releases/tag/v0.1.1
