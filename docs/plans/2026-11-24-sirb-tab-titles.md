@@ -1,6 +1,6 @@
 # sirb: tab and Agent titles
 
-**Why (user, 2026-11-24):** "can we add name of the tabs?" herdr shows titles like `project · Planning the…`, `blog · Auth`.
+**Why (user, 2026-11-24):** "can we add name of the tabs?" herdr shows each tab with a title.
 
 ## Behaviour
 - Record gets `Title string` (json `title`) and `TitleSet bool` (json `title_set`, true when the user named it).
