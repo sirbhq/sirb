@@ -30,6 +30,10 @@
 //   - Blocked strings (strings of opencode 1.4.7): "△ Permission required",
 //     options "Allow once", "Allow always", "Reject". Working shows
 //     "esc interrupt".
+//   - Conversation (checked 2026-11-26 on opencode 1.4.7): sessions live
+//     in an SQLite database, ~/.local/share/opencode/opencode.db, moved only
+//     by `opencode export <id>` / `opencode import <file>`; no files keyed by
+//     path, so SaveSession returns ErrNoSession.
 package adapter
 
 import (
@@ -43,6 +47,7 @@ type opencode struct{}
 
 func (opencode) Name() string          { return "opencode" }
 func (opencode) Binary() string        { return "opencode" }
+func (opencode) Install() string       { return "curl -fsSL https://opencode.ai/install | bash" }
 func (opencode) HasHooks() bool        { return true }
 func (opencode) CountsSubAgents() bool { return true }
 func (opencode) CanPreApprove() bool   { return true }

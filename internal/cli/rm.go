@@ -31,7 +31,7 @@ func init() {
 			if err := dash.Release(tm, rec.PaneID); err != nil {
 				return err
 			}
-			if err := agent.Remove(tm, rec.ID(), del, force); err != nil {
+			if err := agent.RemoveWarn(tm, rec.ID(), del, force, cmd.ErrOrStderr()); err != nil {
 				return err
 			}
 			human := rec.Name + " removed · branch " + rec.Branch + " kept"
@@ -44,6 +44,6 @@ func init() {
 		},
 	}
 	c.Flags().Bool("delete-branch", false, "also delete the Agent's branch")
-	c.Flags().Bool("force", false, "with --delete-branch: delete it even if its work is not merged")
+	c.Flags().Bool("force", false, "with --delete-branch: delete it even if its work is not merged; for an Agent on an unreachable Machine: remove it anyway")
 	root.AddCommand(c)
 }

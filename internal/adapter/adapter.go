@@ -16,6 +16,8 @@ import (
 type Adapter interface {
 	Name() string   // "claude", "codex", "gemini", "opencode"
 	Binary() string // executable looked up on PATH
+	// Install is the shell command that installs the CLI in user space.
+	Install() string
 	// Prepare writes files into dir (the Agent's .d dir) and returns extra
 	// env and args. root is the Workspace's repo and worktree the Agent's
 	// Worktree, which Prepare marks as trusted so the CLI never stops at a
@@ -27,12 +29,24 @@ type Adapter interface {
 	// resume flags or the task. The task never parses as a flag: it goes
 	// after "--" or into the CLI's prompt flag as one "--flag=<task>" word.
 	Command(task string, resume bool, args []string) []string
+	// Profile is the home-relative paths of the user's CLI setup that follow
+	// an Agent to a Machine, synced when present.
+	Profile() []string
 	Blocked(screen string) bool // fallback terminal watching
 	HasHooks() bool             // true if Prepare wires hook for blocked/done/working
 	CanPreApprove() bool        // true if Prepare turns Permission Rules into the CLI's own allow list
 	// CountsSubAgents is true if the CLI's hooks report sub-agent start/stop
 	// (subagent-start / subagent-stop), so Record.SubAgents means something.
 	CountsSubAgents() bool
+	// SaveSession returns the CLI's conversation files for worktree, keyed
+	// by path relative to home, so the Agent can continue elsewhere.
+	// ErrNoSession when the CLI keeps none sirb can move.
+	SaveSession(home, worktree string) (map[string][]byte, error)
+	// RestoreSession writes files (SaveSession's, from oldWorktree on
+	// another home) under home where the CLI looks for newWorktree's
+	// conversation, with oldWorktree as newWorktree inside them, so the
+	// CLI's own resume finds it. ErrNoSession when the CLI can't be made to.
+	RestoreSession(home, oldWorktree, newWorktree string, files map[string][]byte) error
 }
 
 var all = []Adapter{claude{}, codex{}, gemini{}, opencode{}}
@@ -150,3 +164,6 @@ func writeFile(dir, name string, b []byte) (string, error) {
 	path := filepath.Join(dir, name)
 	return path, os.WriteFile(path, b, 0o600)
 }
+
+// All is every supported Agent CLI.
+func All() []Adapter { return all }

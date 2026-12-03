@@ -149,13 +149,14 @@ func (c *Client) Ensure() error {
 	}
 	if len(c.WatchCmd) > 0 && !c.hasSession("_sirb") {
 		args := append([]string{"new-session", "-d", "-s", "_sirb", "--"}, c.WatchCmd...)
-		if _, err := c.Run(args...); err != nil {
+		if _, err := c.Run(args...); err != nil && !c.hasSession("_sirb") {
 			return err
 		}
 	}
+	// A second sirb starting at the same moment may win the race: fine.
 	if !c.hasSession("agents") {
 		if _, err := c.Run("new-session", "-d", "-s", "agents", "-n", "_", "--",
-			"sh", "-c", "while :; do sleep 3600; done"); err != nil {
+			"sh", "-c", "while :; do sleep 3600; done"); err != nil && !c.hasSession("agents") {
 			return err
 		}
 	}
@@ -165,7 +166,16 @@ func (c *Client) Ensure() error {
 // NewWindow starts cmd in a new detached window of session and returns its pane id.
 // env holds non-secret values only (they are visible in the tmux command line).
 func (c *Client) NewWindow(session, name, dir string, cmd []string, env map[string]string) (string, error) {
-	args := []string{"new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "=" + session + ":", "-n", name, "-c", dir}
+	return c.newPane([]string{"new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "=" + session + ":", "-n", name, "-c", dir}, cmd, env)
+}
+
+// NewSession starts cmd as the only window of a new detached session and
+// returns its pane id. env is as for NewWindow.
+func (c *Client) NewSession(session, dir string, cmd []string, env map[string]string) (string, error) {
+	return c.newPane([]string{"new-session", "-d", "-P", "-F", "#{pane_id}", "-s", session, "-c", dir}, cmd, env)
+}
+
+func (c *Client) newPane(args, cmd []string, env map[string]string) (string, error) {
 	keys := make([]string, 0, len(env))
 	for k := range env {
 		keys = append(keys, k)

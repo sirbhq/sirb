@@ -6,7 +6,7 @@
 
 Website: [sirbhq.com](https://sirbhq.com)
 
-Run many AI coding agents (Claude Code, Codex, Gemini CLI, OpenCode) on your laptop at once. Each Agent works on its own task in its own git Worktree inside tmux, and sirb shows which ones need you.
+Run many AI coding agents (Claude Code, Codex, Gemini CLI, OpenCode) at once, on your laptop and on your own servers over SSH. Each Agent works on its own task in its own git Worktree inside tmux, and sirb shows which ones need you.
 
 Terms such as Workspace, Agent, Worktree and Result Branch are defined in [`CONTEXT.md`](CONTEXT.md). The design is in [`docs/design.md`](docs/design.md), the decisions behind it in [`docs/adr/`](docs/adr/).
 
@@ -32,11 +32,11 @@ sirb new claude "fix the login bug"  # start an Agent in its own Worktree, in th
 sirb                                 # open the dashboard
 ```
 
-Without the dashboard, everything is a plain command. For scripts, `--json` works on the commands that print a result (`ls`, `fleet`, `auth ls`, `new`, `shell`, `title`, `diff`, `merge`, `stop`, `resume`, `rm`, `version`); `attach`, `overview` and the dashboard are interactive:
+Without the dashboard, everything is a plain command. For scripts, `--json` works on the commands that print a result (`ls`, `fleet`, `machine add|ls|rm|ssh`, `auth ls`, `new`, `shell`, `title`, `diff`, `merge`, `stop`, `resume`, `rm`, `version`); `attach`, `overview` and the dashboard are interactive:
 
 | Command | What it does |
 | --- | --- |
-| `sirb new <cli> "<task>"` | Start an Agent (`--name`). If the laptop is Full it still starts, with a warning: until there are other Machines there is nowhere else to put it |
+| `sirb new <cli> "<task>"` | Start an Agent (`--name`). Placement picks the Machine; `--on <machine>` picks it yourself. See [Owned Machines](#owned-machines) |
 | `sirb shell` | Open a plain tab: a shell in the current directory (`--dir`), no git needed; start any Agent CLI in it by hand and sirb tracks it (`--name`). `--worktree` opens a shell tab in a new Worktree of this repo instead (branch `sirb/shell`, …; `--force`). See [Tabs](#tabs) |
 | `sirb title <agent> "<text>"` | Name an Agent or tab; the name shows in the sidebar, `ls` and the overview, and sirb no longer takes the title from its Agent CLI. `--clear` (or empty text) goes back to that automatic title; `--selected` names the one selected in the dashboard |
 | `sirb ls` | List Agents and tabs and their Agent State (a tab's CLI shows as `shell`, or `shell→claude` while an Agent CLI runs in it; a plain tab's WORKSPACE is its Place and its BRANCH `-`) |
@@ -44,12 +44,16 @@ Without the dashboard, everything is a plain command. For scripts, `--json` work
 | `sirb diff <agent>` | Show the Agent's changes, in `$PAGER`; sirb commits the Agent's Worktree first, so edits it has not committed yet are included |
 | `sirb merge <agent>` | Merge the Agent's Result Branch (`sirb/<agent>`) into your current branch (`--squash`); sirb commits the Worktree first. Refuses while a git cherry-pick, revert, merge or rebase is in progress |
 | `sirb stop <agent>` | Stop an Agent, keeping its Worktree and work |
-| `sirb resume <agent>` | Restart a stopped Agent in its Worktree |
-| `sirb rm <agent>` | Stop an Agent and delete its Worktree; the branch is kept (`--delete-branch` removes it too, but refuses while the branch has work not merged into your current branch; `--force` overrides) |
-| `sirb fleet` | Show the laptop's load and whether it is Full |
+| `sirb resume <agent>` | Restart a stopped Agent in its Worktree, or a `lost` one from its Checkpoint (`--on <machine>` or `--on laptop` picks where) |
+| `sirb rm <agent>` | Stop an Agent and delete its Worktree; the branch is kept (`--delete-branch` removes it too, but refuses while the branch has work not merged into your current branch; `--force` overrides. For an Agent whose Machine can't be reached, `rm` needs `--force`) |
+| `sirb fleet` | Show each Machine's load and whether it is Full |
+| `sirb machine add\|ls\|rm\|limit\|ssh` | Manage Owned Machines; `ssh` opens a tab logged in to one |
+| `sirb move <agent> --to <machine\|laptop>` | Move an Agent between the laptop and your servers, with its work (uncommitted edits included) and conversation. On the laptop, its Worktree is removed after the move; its branch stays |
 | `sirb auth add\|ls\|rm <cli>` | Manage Provider Logins |
 | `sirb overview` | Full-screen table of every Agent |
 | `sirb version` | Print the version |
+
+If tmux or your Mac restarts, sirb reopens every Agent and tab that was running when it starts again: Agents continue their conversation, and a tab where Claude Code ran gets `claude --resume` for its own conversation. Anything you stopped stays stopped.
 
 ## Dashboard keys
 
@@ -86,6 +90,28 @@ On a plain tab, `stop` closes the shell, `resume` opens a new one in its last di
 
 `sirb shell --worktree` still opens the older kind of shell tab: a shell in its own new Worktree (branch `sirb/shell`, …), where an Agent CLI's exit commits the Worktree and `diff`/`merge` work as for an Agent.
 
+## Owned Machines
+
+Your own servers can run Agents too. sirb reaches them with your `ssh`, so your `~/.ssh/config`, keys and ssh-agent work as usual. A server needs Linux or macOS, ssh without a password prompt and with its host key already accepted (run `ssh <target>` once and check the fingerprint), `sh`, git 2.40 or newer and tmux 3.3 or newer. curl or npm is needed only if sirb has to install an Agent CLI there.
+
+```
+sirb machine add homebox --ssh me@192.168.1.20 --max-agents 3
+sirb new claude "add api tests" --on homebox
+```
+
+`machine add` checks the server, offers to install git or tmux if they are missing (with apt-get, dnf or brew, and only if you say yes), copies sirb there as the Machine Helper, and installs each Agent CLI you have on the laptop that the server lacks. If you use Claude Code and have no Claude Provider Login saved, it then offers to log you in: it runs `claude setup-token` on the laptop (your browser opens) and saves the token in your keychain, so every Claude Code Agent on your servers uses it. The token never goes to a server's disk. For the other CLIs, save a login with `sirb auth add <cli>`. sirb never stops, deletes or reconfigures your servers.
+
+The address is `user@ip`, `user@host:port` for a non-standard port, or a name from `~/.ssh/config`. In the dashboard, `a` adds a server; right-click one in the Fleet panel to open a shell on it, set its Agent limit or remove it, and right-click an Agent to move it: from a server to the laptop, or from the laptop to any of your servers. `machine rm` only forgets the server, and refuses while Agents still run there.
+
+- **Placement.** Without `--on`, an Agent starts on the laptop unless the laptop is Full or short of Headroom. Then it goes to the first Owned Machine, in the order you added them, that is not Full and not at its Agent Limit (`--max-agents`, 0 = none). Servers are only asked when the laptop is skipped. If nothing has room, the Agent starts on the laptop with a warning. Running Agents are never moved.
+- **Code and results.** sirb pushes your code to the server with git over ssh and fetches the Agent's work back to `sirb/<agent>`, so `diff` and `merge` work as for a local Agent. Extra Files and your Agent Profile (e.g. `~/.claude/CLAUDE.md`) go along. MCP servers with secrets in their config go only when listed in the global config under `[sync] mcp = [...]`.
+- **Provider Logins** stay in your keychain. sirb hands one to the Agent when it starts; it is never written to the server's disk or put in a command line.
+- **Checkpoints.** Every 5 minutes, and whenever an Agent is done or blocked, the server saves its work to a hidden ref, and sirb fetches it.
+- **lost.** A server that has not answered for 60 seconds turns its Agents `lost`. They keep running there, and they get their real state back when it answers again. To move a lost Agent, press `r` in the dashboard or run `sirb resume <agent>`: it restarts from its last Checkpoint on the first other server with room. It never restarts on the laptop by itself, because its files and conversation were written on the server; run `sirb resume <agent> --on laptop` to ask for that. Claude Code and Gemini CLI keep their conversation. Codex and OpenCode start again from their task.
+- **While a server is down,** `diff` and `merge` use the work fetched last and say how old it is. `rm` needs `--force`, because sirb can't check the server's Worktree.
+- **Dev containers.** On a server only: if the repo has a `.devcontainer` and the server has the devcontainer CLI and Docker, the Agent runs inside the container, as its `remoteUser`. If Claude Code asks there whether to trust the folder, the Agent shows as blocked. On the laptop `.devcontainer` is ignored.
+- **Shell tabs** stay on the laptop. Use `sirb machine ssh homebox` for a tab logged in to the server.
+
 ## Configuration
 
 Per Workspace, `.sirb.toml` in the repo root (unknown keys are an error):
@@ -102,7 +128,7 @@ allow = ["pnpm test", "pnpm lint", "git commit"]
 
 Each `allow` rule is a command prefix: no `(`, `)`, `*` or `?`.
 
-Global settings live in `~/.config/sirb/config.toml` (or `$XDG_CONFIG_HOME/sirb/config.toml`): the thresholds at which the laptop counts as Full (default 80% of memory, disk or CPU; for now a Full laptop only warns) and the Headroom to keep free.
+Global settings live in `~/.config/sirb/config.toml` (or `$XDG_CONFIG_HOME/sirb/config.toml`): your Owned Machines, the thresholds at which a Machine counts as Full (default 80% of memory, disk or CPU) and the Headroom to keep free on the laptop.
 
 Environment variables:
 
@@ -111,14 +137,11 @@ Environment variables:
 | `SIRB_HOME` | Where sirb keeps its state (default `~/.sirb`) |
 | `SIRB_TMUX_SOCKET` | Name of the tmux socket sirb uses (default `sirb`). A dev and test knob |
 | `SIRB_KEYCHAIN_SERVICE` | Keychain service name for Provider Logins. A test knob |
+| `SIRB_SSH` | The ssh binary sirb runs (default `ssh`). A test knob |
 
 ## Status
 
-sirb is early (v0.1.1) and runs on your laptop only:
-
-- No remote Machines and no cloud yet (`sirb new --on` accepts only `laptop`). Your own servers over SSH come next, then cloud Machines.
-- No Checkpoints, so no `lost` Agent State; Agents are `blocked`, `working`, `done`, `idle` or `stopped`.
-- No Agent Profile sync.
+sirb is early. It runs Agents on your laptop and on your own servers over SSH. Cloud Machines come next.
 
 See [`CHANGELOG.md`](CHANGELOG.md) for what changed in each release.
 

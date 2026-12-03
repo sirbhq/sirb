@@ -40,7 +40,7 @@ func symbol(s agent.State) string {
 // stateStyle colours an Agent State's mark.
 func stateStyle(s agent.State) lipgloss.Style {
 	switch s {
-	case agent.Blocked:
+	case agent.Blocked, agent.Lost:
 		return lipgloss.NewStyle().Foreground(colBlocked)
 	case agent.Working:
 		return lipgloss.NewStyle().Foreground(colWorking)

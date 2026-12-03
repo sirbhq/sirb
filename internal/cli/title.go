@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sirbhq/sirb/internal/agent"
+	"github.com/sirbhq/sirb/internal/config"
 	"github.com/spf13/cobra"
 )
 
@@ -87,6 +88,27 @@ func titlePopup(sirb string) []string {
 // on any mouse event but a left click, including the right button's release.
 func sidebarMenu(sirb, pane string, rec *agent.Record, x, y int, mouse bool) []string {
 	run := func(args string) string { return "run-shell " + menuQuote(shellQuote(sirb)+" "+args, 2) }
+	args := menuAt(pane, x, y, mouse)
+	args = append(args, "New tab", "n", run("shell --prompt"))
+	if rec != nil {
+		args = append(args,
+			"Rename", "r", "display-popup -E -w 72 -h 6 "+menuQuote(shellQuote(sirb)+" title --prompt "+rec.ID(), 1))
+		if rec.Remote() {
+			args = append(args, "Move to laptop", "l", popup(sirb, "move "+rec.ID()+" --to laptop --popup", "72", "12"))
+		} else if !rec.Plain() {
+			if g, err := config.LoadGlobal(); err == nil {
+				for _, m := range g.Machines { // names are [a-z0-9-]: safe in a menu
+					args = append(args, "Move to "+m.Name, "", popup(sirb, "move "+rec.ID()+" --to "+m.Name+" --popup", "72", "12"))
+				}
+			}
+		}
+		args = append(args, "Close", "c", run("rm "+rec.ID()+" >/dev/null"))
+	}
+	return append(args, "", "Add server", "a", popup(sirb, "machine add --prompt", addW, addH))
+}
+
+// menuAt is display-menu's start, placed just under a click at pane cell x, y.
+func menuAt(pane string, x, y int, mouse bool) []string {
 	// -O: stay open when the button is released off an item.
 	args := []string{"display-menu", "-O"}
 	if mouse {
@@ -98,13 +120,23 @@ func sidebarMenu(sirb, pane string, rec *agent.Record, x, y int, mouse bool) []s
 			"-x", fmt.Sprintf("#{e|+|:#{pane_left},%d}", x),
 			"-y", fmt.Sprintf("#{e|+|:#{e|+|:#{pane_top},%d},#{popup_height}}", y+1))
 	}
-	args = append(args, "New tab", "n", run("shell --prompt"))
-	if rec != nil {
-		args = append(args,
-			"Rename", "r", "display-popup -E -w 72 -h 6 "+menuQuote(shellQuote(sirb)+" title --prompt "+rec.ID(), 1),
-			"Close", "c", run("rm "+rec.ID()+" >/dev/null"))
-	}
 	return args
+}
+
+// popup is a menu item's command running `sirb <args>` in a popup h lines tall.
+func popup(sirb, args, w, h string) string {
+	return fmt.Sprintf("display-popup -E -w %s -h %s ", w, h) + menuQuote(shellQuote(sirb)+" "+args, 1)
+}
+
+// machineMenu is the right-click menu on an Owned Machine in the Fleet
+// panel. name is a validated Machine name (lowercase, digits, hyphens).
+func machineMenu(sirb, pane, name string, x, y int, mouse bool) []string {
+	return append(menuAt(pane, x, y, mouse),
+		"Open a shell on "+name, "s", "run-shell "+menuQuote(shellQuote(sirb)+" machine ssh "+name+" >/dev/null", 2),
+		"Agent limit…", "l", popup(sirb, "machine limit --prompt "+name, "72", "6"),
+		"Remove…", "x", popup(sirb, "machine rm --prompt "+name, "72", "6"),
+		"",
+		"Add server", "a", popup(sirb, "machine add --prompt", addW, addH))
 }
 
 // menuQuote puts s in a double-quoted tmux string for a menu item's command.
@@ -174,3 +206,7 @@ func promptTitle(cmd *cobra.Command, rec agent.Record) (string, error) {
 	}
 	return readLine(cmd, bufio.NewReader(cmd.InOrStdin()), prompt)
 }
+
+// The Add server popup is wide and tall: it shows installer output, and
+// claude setup-token's token must fit on one line to be read back.
+const addW, addH = "90%", "80%"

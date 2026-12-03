@@ -642,3 +642,96 @@ func TestCommitAllConcurrent(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckpointRefLeavesWorktreeAlone(t *testing.T) {
+	dir := newRepo(t)
+	write(t, dir, "staged.txt", "s\n")
+	git(t, dir, "add", "staged.txt")
+	write(t, dir, "a.txt", "edited\n")
+	write(t, dir, "new.txt", "untracked\n")
+	write(t, dir, ".gitignore", "ignored.txt\n")
+	write(t, dir, "ignored.txt", "x\n")
+	h, status := head(t, dir), git(t, dir, "status", "--porcelain")
+
+	sha, changed, err := CheckpointRef(dir, "x")
+	if err != nil || !changed {
+		t.Fatalf("changed=%v err=%v", changed, err)
+	}
+	if got := strings.TrimSpace(git(t, dir, "rev-parse", "refs/sirb/checkpoints/x")); got != sha {
+		t.Fatalf("ref %s, returned %s", got, sha)
+	}
+	if p := strings.TrimSpace(git(t, dir, "rev-parse", sha+"^")); p != h {
+		t.Fatalf("parent %s, HEAD %s", p, h)
+	}
+	for name, want := range map[string]string{"staged.txt": "s\n", "a.txt": "edited\n", "new.txt": "untracked\n"} {
+		if got := git(t, dir, "show", sha+":"+name); got != want {
+			t.Fatalf("%s = %q, want %q", name, got, want)
+		}
+	}
+	if files := git(t, dir, "ls-tree", "--name-only", sha); strings.Contains(files, "ignored.txt") {
+		t.Fatalf("ignored file checkpointed: %s", files)
+	}
+	if head(t, dir) != h || git(t, dir, "status", "--porcelain") != status {
+		t.Fatal("HEAD or status changed")
+	}
+	if b := strings.TrimSpace(git(t, dir, "symbolic-ref", "HEAD")); b != "refs/heads/main" {
+		t.Fatalf("on %s", b)
+	}
+
+	sha2, changed, err := CheckpointRef(dir, "x")
+	if err != nil || changed || sha2 != sha {
+		t.Fatalf("second call: sha=%s changed=%v err=%v", sha2, changed, err)
+	}
+
+	// A commit of the same tree (CommitAll on done) moves the parent.
+	git(t, dir, "add", "-A")
+	git(t, dir, "commit", "-q", "-m", "done")
+	c := head(t, dir)
+	sha3, changed, err := CheckpointRef(dir, "x")
+	if err != nil || !changed {
+		t.Fatalf("after commit: changed=%v err=%v", changed, err)
+	}
+	if p := strings.TrimSpace(git(t, dir, "rev-parse", sha3+"^")); p != c {
+		t.Fatalf("parent %s, want new HEAD %s", p, c)
+	}
+	if _, changed, err := CheckpointRef(dir, "x"); err != nil || changed {
+		t.Fatalf("again: changed=%v err=%v", changed, err)
+	}
+}
+
+func TestCheckpointRefUnbornHEAD(t *testing.T) {
+	dir := initRepo(t)
+	write(t, dir, "a.txt", "a\n")
+	if sha, changed, err := CheckpointRef(dir, "x"); err != nil || changed || sha != "" {
+		t.Fatalf("sha=%q changed=%v err=%v", sha, changed, err)
+	}
+}
+
+func TestSessionRef(t *testing.T) {
+	dir := newRepo(t)
+	files := map[string][]byte{".claude/projects/-a/1.jsonl": []byte("one\n"), ".codex/x.jsonl": []byte("two\n")}
+	changed, err := SessionRef(dir, "x", files)
+	if err != nil || !changed {
+		t.Fatalf("changed=%v err=%v", changed, err)
+	}
+	first := strings.TrimSpace(git(t, dir, "rev-parse", "refs/sirb/sessions/x"))
+	if got := git(t, dir, "show", "refs/sirb/sessions/x:.claude/projects/-a/1.jsonl"); got != "one\n" {
+		t.Fatalf("file = %q", got)
+	}
+	if changed, err := SessionRef(dir, "x", files); err != nil || changed {
+		t.Fatalf("same files: changed=%v err=%v", changed, err)
+	}
+	files[".codex/x.jsonl"] = []byte("three\n")
+	if changed, err := SessionRef(dir, "x", files); err != nil || !changed {
+		t.Fatalf("new files: changed=%v err=%v", changed, err)
+	}
+	if p := strings.TrimSpace(git(t, dir, "rev-parse", "refs/sirb/sessions/x^")); p != first {
+		t.Fatalf("parent %s, want %s", p, first)
+	}
+	if s := git(t, dir, "status", "--porcelain"); s != "" {
+		t.Fatalf("status = %q", s)
+	}
+	if _, err := SessionRef(dir, "x", map[string][]byte{"../evil": nil}); err == nil {
+		t.Fatal("a path outside home was accepted")
+	}
+}

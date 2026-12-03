@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"github.com/sirbhq/sirb/internal/config"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,11 +67,23 @@ func TestShellSetupFailureMessage(t *testing.T) {
 
 func TestShellStartsWhenFull(t *testing.T) {
 	e := newEnv(t)
-	old := localFull
-	localFull = func() (bool, string, error) { return true, "memory 90% ≥ 80%", nil }
-	t.Cleanup(func() { localFull = old })
-	if _, err := StartShell(StartOpts{Dir: e.root, Tmux: e.tm, SirbPath: sirbBin}); err != nil {
+	old := laptopStatus
+	laptopStatus = func() (usage.MachineStatus, error) { return usage.MachineStatus{MemPct: 90, MemAvailGB: 32}, nil }
+	t.Cleanup(func() { laptopStatus = old })
+	os.MkdirAll(filepath.Dir(config.GlobalPath()), 0o755)
+	writeFile(t, config.GlobalPath(), "[[machines]]\nname = \"homebox\"\nssh = \"me@h\"\n", 0o644)
+	t.Cleanup(func() { os.Remove(config.GlobalPath()) })
+	polls := 0
+	oldP := pollStatus
+	pollStatus = func(config.Machine) (RemoteStatus, error) { polls++; return RemoteStatus{}, errStale }
+	t.Cleanup(func() { pollStatus = oldP })
+	var notes []string
+	r, err := StartShell(StartOpts{Dir: e.root, Tmux: e.tm, SirbPath: sirbBin, Note: func(s string) { notes = append(notes, s) }})
+	if err != nil {
 		t.Fatalf("a busy laptop only warns: %v", err)
+	}
+	if r.Machine != "laptop" || polls != 0 || len(notes) != 1 || !strings.Contains(notes[0], "starting anyway") {
+		t.Fatalf("shell tab: machine %q, polls %d, notes %q", r.Machine, polls, notes)
 	}
 }
 

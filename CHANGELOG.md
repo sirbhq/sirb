@@ -2,6 +2,42 @@
 
 All notable changes to sirb are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [v0.2.0] - 2026-11-27
+
+Owned Machines: run Agents on your own servers over SSH.
+
+### Added
+
+- After tmux or the Mac restarts, sirb reopens every Agent and tab that was running; a Claude Code tab comes back to its own conversation (`claude --resume <id>`).
+- The dashboard's new-Agent popup (`n`) asks where to run it when you have servers; sirb copies the repo there.
+- `sirb move` (and right-click → Move to <server>) also moves an Agent from the laptop to a server, with its uncommitted work and conversation.
+- Adding a server offers to log in to Claude Code once for all your servers (`claude setup-token`, saved in the keychain).
+- Copying text in sirb's tmux (mouse drag, double or triple click) now reaches the system clipboard (pbcopy, wl-copy or xclip).
+- `machine add` installs on the server the Agent CLIs you have on the laptop, and the Fleet panel shows an empty server's memory, disk and CPU instead of "unreachable".
+- Add a server by its address alone: `user@ip` or `user@host:port`, no `~/.ssh/config` entry needed.
+- Manage servers from the dashboard: `a` adds one; right-click one in the Fleet panel to open a shell, set its Agent limit or remove it (`sirb machine limit`; `machine rm` refuses while Agents run there).
+- `sirb move <agent> --to laptop` (or right-click → Move to laptop) moves an Agent off a server with its work and conversation.
+- Notifications when an Agent finishes ("api-tests finished: Fix the login bug") and when its Machine stops answering ("api-tests is lost"); "needs you" now says what the Agent is working on.
+
+- `sirb machine add|ls|rm|ssh`: add your own Linux or macOS servers. sirb uses your `ssh` and its config, checks each server for git 2.40+ and tmux 3.3+ and says what is missing (an unknown host key too: accept it once with `ssh <target>`), offers to install git or tmux only when you say yes, and copies itself there as the Machine Helper.
+- `sirb new --on <machine>` starts an Agent on a server. Your code goes there with git over ssh, and the Agent's work comes back to `sirb/<agent>`, so `diff` and `merge` work as usual.
+- Placement: without `--on`, an Agent goes to the laptop unless it is Full or short of Headroom, then to the first server with room (`--max-agents` sets an Agent Limit). Servers are only asked when the laptop is skipped.
+- Provider Logins reach a server's Agent without ever being written to its disk or put in a command line.
+- Checkpoints: every 5 minutes and on done or blocked, the Agent's work is saved to a hidden ref and fetched to the laptop.
+- The `lost` Agent State: a server that has not answered for 60 seconds turns its Agents lost; they come back by themselves when it answers. `r` or `sirb resume` restarts a lost Agent from its last Checkpoint on the first other server with room, never on the laptop unless you run `sirb resume <agent> --on laptop`. Claude Code and Gemini CLI keep their conversation; Codex and OpenCode start again from their task.
+- Your Agent Profile (e.g. `~/.claude/CLAUDE.md`, skills and commands) and Extra Files follow Agents to servers. Claude Code's MCP servers go too, except those with secrets in their config unless you list them under `[sync] mcp`.
+- A server's Agent installs its Agent CLI there if it is missing (needs curl or npm).
+- Agents on a server run inside the repo's dev container when it has one and the server has the devcontainer CLI and Docker. On the laptop `.devcontainer` is ignored.
+- The sidebar groups Agents by Machine, and the Fleet panel and `sirb fleet` show every Machine's load.
+
+### Changed
+
+- The right-click menu stays readable while the sidebar refreshes (tmux 3.8 drew pane output over it).
+- A profile file the user can't read (e.g. left by `sudo claude`) is skipped instead of stopping the whole Agent Profile sync.
+- Moving an Agent off a server no longer fails when the watcher fetches its refs at the same moment.
+- When a server can't be reached, `diff` and `merge` use the work fetched last and say how old it is, and `rm` needs `--force`.
+- `sirb shell --on <machine>` is refused: shell tabs stay on the laptop; use `sirb machine ssh <machine>`.
+
 ## [v0.1.2] - 2026-11-26
 
 ### Added
@@ -42,6 +78,7 @@ First internal release: the local fleet.
 - Provider Logins kept in the system keychain; per-Workspace Permission Rules and setup command in `.sirb.toml`.
 - Commands: `new`, `shell`, `title`, `ls`, `attach`, `diff`, `merge`, `stop`, `resume`, `rm`, `fleet`, `auth`, `overview`, `version`, with `--json` output.
 
+[v0.2.0]: https://github.com/sirbhq/sirb/releases/tag/v0.2.0
 [v0.1.2]: https://github.com/sirbhq/sirb/releases/tag/v0.1.2
 [v0.1.1]: https://github.com/sirbhq/sirb/releases/tag/v0.1.1
 [v0.1.0]: https://github.com/sirbhq/sirb/releases/tag/v0.1.0

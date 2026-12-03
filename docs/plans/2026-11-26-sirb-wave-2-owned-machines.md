@@ -57,7 +57,7 @@ Out of scope (wave 3 or later): Cloud Machines and spend; the launchd/systemd ba
   - `type Machine struct { Name string \`toml:"name"\`; SSH string \`toml:"ssh"\`; MaxAgents int \`toml:"max_agents"\` }`
   - `Global.Machines []Machine \`toml:"machines"\``
   - `Global.Sync struct{ MCP []string \`toml:"mcp"\` } \`toml:"sync"\``
-  - `config.Machine(g Global, name string) (Machine, bool)`
+  - `config.FindMachine(g Global, name string) (Machine, bool)`
   - `config.AddMachine(m Machine) error`
   - `config.RemoveMachine(name string) error`
   - CLI: `sirb machine add <name> --ssh <target> [--max-agents N]`, `sirb machine ls`, `sirb machine rm <name>`. Task 3 adds checks and install to `add`.
@@ -88,7 +88,7 @@ Out of scope (wave 3 or later): Cloud Machines and spend; the launchd/systemd ba
   - `(c Conn) Rsync(args ...string) error`: `rsync -e <GitSSH()> args...`.
   - `remote.SSHBinary()`: `$SIRB_SSH`, else `ssh`.
   - `testenv.FakeSSH(t) (remoteHome string)` writes an executable `ssh` into a temp dir and sets `SIRB_SSH` to it. The fake skips `-o X`/`-t`/`-tt` options and the target, then runs the remaining words with `sh -c`. It runs them in `remoteHome` with `HOME=remoteHome`, `SIRB_HOME` unset, `TMUX` unset, and `SIRB_TMUX_SOCKET=sirb-remote-<base(remoteHome)>`. It ends with a `t.Cleanup` that kills that tmux server.
-- Consumes: `config.Machine` (Task 1).
+- Consumes: `config.FindMachine` (Task 1).
 
 - [ ] **Step 1: Write the failing tests.**
   - `TestRunKeepsArgsIntact`: with `FakeSSH`, `Run(nil, "printf", "%s\n", "it's", "a \"b\" $HOME; rm -rf /", "é✳")` returns exactly those three words, one per line.
@@ -160,7 +160,7 @@ Out of scope (wave 3 or later): Cloud Machines and spend; the launchd/systemd ba
   - `TestHelperConfHasNoPrefix` asserts that `list-keys -T prefix` on a server started with `HelperConf` is empty, and that `status` is off.
   - `TestHelperNoNotifications`: with `SIRB_HELPER=1`, a `blocked` transition does not call `notify.Send`.
 - [ ] **Step 2:** Run `go test ./internal/helper`. Expected: FAIL.
-- [ ] **Step 3:** Implement on top of `agent.Start`'s pieces, not beside them. Split `start` into Worktree creation and `openWindow`, so the helper reuses `openWindow` with session `a-<ws>-<agent>`. `Exec` loads `.sirb.toml` from the Worktree when the record has no Root on disk (remote records set `Root` to the bare repo). The helper's tmux client uses `HelperConf` and `WatchCmd = [sirb, "watch"]`. Its watcher commits and checkpoints exactly as on the laptop.
+- [ ] **Step 3:** Implement on top of `agent.Start`'s pieces, not beside them. Split `start` into Worktree creation and `openWindow`, so the helper reuses `openWindow` with session `a_<ws>_<agent>`. `Exec` loads `.sirb.toml` from the Worktree when the record has no Root on disk (remote records set `Root` to the bare repo). The helper's tmux client uses `HelperConf` and `WatchCmd = [sirb, "watch"]`. Its watcher commits and checkpoints exactly as on the laptop.
 - [ ] **Step 4:** Run. Expected: PASS.
 - [ ] **Step 5:** Commit `feat: Machine Helper runs Agents in its own tmux`.
 
@@ -268,7 +268,7 @@ Out of scope (wave 3 or later): Cloud Machines and spend; the launchd/systemd ba
 ### Task 9: Checkpoints to `refs/sirb/checkpoints/<agent>`
 
 **Files:**
-- Modify: `internal/gitx/gitx.go`, `internal/agent/observe.go`
+- Modify: `internal/gitx/gitx.go`, `internal/agent/observe.go`, `internal/adapter/*.go` (`SaveSession`)
 - Test: `internal/gitx/gitx_test.go`, `internal/agent/observe_test.go`
 
 **Interfaces:**
@@ -320,7 +320,7 @@ Out of scope (wave 3 or later): Cloud Machines and spend; the launchd/systemd ba
 ### Task 11: Restart a `lost` Agent from its Checkpoint, conversation included
 
 **Files:**
-- Modify: `internal/agent/manage.go`, `internal/cli/resume.go`, `internal/tui/sidebar.go` (`r` on `lost`), `internal/adapter/*.go`, `internal/remote/helper.go` (`start` takes session files)
+- Modify: `internal/agent/manage.go`, `internal/cli/resume.go`, `internal/tui/sidebar.go` (`r` on `lost`), `internal/adapter/*.go`, `internal/helper/helper.go` (`start` takes session files)
 - Test: `internal/agent/manage_test.go`, `internal/adapter/adapter_test.go`
 
 **Interfaces:**

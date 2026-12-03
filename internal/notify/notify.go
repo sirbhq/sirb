@@ -3,6 +3,7 @@ package notify
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -10,8 +11,12 @@ import (
 )
 
 // Send shows a desktop notification: osascript on macOS, notify-send on
-// Linux. A missing tool is not an error.
+// Linux. A missing tool is not an error. A Machine Helper (SIRB_HELPER=1)
+// never notifies: nobody sits at the server; the laptop does it.
 func Send(title, body string) error {
+	if os.Getenv("SIRB_HELPER") == "1" {
+		return nil
+	}
 	name, args := command(runtime.GOOS, title, body)
 	if name == "" {
 		return nil

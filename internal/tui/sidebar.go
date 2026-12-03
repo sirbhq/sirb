@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"strings"
 	"time"
@@ -18,19 +19,33 @@ import (
 type Actions struct {
 	Load    func() ([]agent.Record, error)
 	Machine func() (usage.MachineStatus, error)
+	// Machines is each Owned Machine's last known load.
+	Machines func() []MachineLoad
 	// Usage measures r: CPU, memory and tokens of its running processes.
 	Usage  func(r agent.Record) agent.Row
-	Show   func(id string) error // enter
-	Stop   func(id string) error // x
-	Resume func(id string) error // r
-	New    func() error          // n
-	Shell  func() error          // c: open a shell tab
-	Title  func(id string) error // t: name the highlighted Agent or tab
+	Show   func(id string) error                 // enter
+	Stop   func(id string) error                 // x
+	Resume func(id string, warn io.Writer) error // r; notes to warn show in the status line
+	New    func() error                          // n
+	Shell  func() error                          // c: open a shell tab
+	Title  func(id string) error                 // t: name the highlighted Agent or tab
 	// Menu is a right click at pane cell x, y: on a row (id, now selected),
 	// or on no row (id "").
-	Menu   func(id string, x, y int) error
-	Select func(id string) error // on every move: remember the highlighted Agent
-	Quit   func() error          // q: detach the dashboard (Agents keep running)
+	Menu func(id string, x, y int) error
+	// MachineMenu is a right click on an Owned Machine in the Fleet panel.
+	MachineMenu func(name string, x, y int) error
+	AddMachine  func() error          // a: add a server
+	Select      func(id string) error // on every move: remember the highlighted Agent
+	Quit        func() error          // q: detach the dashboard (Agents keep running)
+}
+
+// MachineLoad is an Owned Machine for the Fleet panel. Reachable is false
+// when its status cache is missing or stale.
+type MachineLoad struct {
+	Name      string
+	Max       int // Agent Limit; 0 = none
+	Reachable bool
+	Status    usage.MachineStatus
 }
 
 // Sidebar is the dashboard's left pane: Workspaces with their Agents, and
@@ -41,22 +56,35 @@ type Sidebar struct {
 	use    map[string]string // ID → "4% cpu · 266M · 1.2M tokens", for running Agents
 	mach   usage.MachineStatus
 	machOK bool
+	owned  []MachineLoad
 	cursor int
 	width  int
 	height int // 0 until the first WindowSizeMsg: draw everything
 	err    string
+	note   string // the last action's note, e.g. where a lost Agent restarted
+	// menuAt is when a right click opened a tmux menu: tmux 3.8 lets a pane's
+	// output draw over an open menu, so new data waits until the next click
+	// or key (the menu has closed by then), or menuHold.
+	menuAt time.Time
 }
+
+// ponytail: tmux has no "menu open" format; a menu left open past this gets drawn over.
+const menuHold = 30 * time.Second
 
 type (
 	tickMsg struct{}
 	dataMsg struct {
-		recs    []agent.Record
-		use     map[string]string
-		mach    usage.MachineStatus
-		machErr error
-		err     error
+		recs     []agent.Record
+		use      map[string]string
+		mach     usage.MachineStatus
+		machErr  error
+		machines []MachineLoad
+		err      error
 	}
-	doneMsg struct{ err error }
+	doneMsg struct {
+		err  error
+		note string
+	}
 )
 
 // NewSidebar returns a sidebar using a for everything it reads and does.
@@ -67,7 +95,7 @@ func tick() tea.Cmd {
 }
 
 func (m Sidebar) refresh() tea.Cmd {
-	load, machine, use := m.act.Load, m.act.Machine, m.act.Usage
+	load, machine, use, machines := m.act.Load, m.act.Machine, m.act.Usage, m.act.Machines
 	return func() tea.Msg {
 		var d dataMsg
 		if load != nil {
@@ -83,6 +111,9 @@ func (m Sidebar) refresh() tea.Cmd {
 		}
 		if machine != nil {
 			d.mach, d.machErr = machine()
+		}
+		if machines != nil {
+			d.machines = machines()
 		}
 		return d
 	}
@@ -103,7 +134,7 @@ func (m Sidebar) do(fn func(string) error) tea.Cmd {
 	if fn == nil || id == "" {
 		return nil
 	}
-	return func() tea.Msg { return doneMsg{fn(id)} }
+	return func() tea.Msg { return doneMsg{err: fn(id)} }
 }
 
 func (m Sidebar) moved() tea.Cmd { return m.do(m.act.Select) }
@@ -117,13 +148,16 @@ func (m Sidebar) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tickMsg:
 		return m, tea.Batch(m.refresh(), tick())
 	case dataMsg:
+		if !m.menuAt.IsZero() && time.Since(m.menuAt) < menuHold {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.err = msg.err.Error()
 			return m, nil
 		}
 		prev := m.selected()
 		m.err = ""
-		m.recs, m.use, m.mach, m.machOK = groupByWorkspace(msg.recs), msg.use, msg.mach, msg.machErr == nil
+		m.recs, m.use, m.mach, m.machOK, m.owned = groupByWorkspace(msg.recs), msg.use, msg.mach, msg.machErr == nil, msg.machines
 		m.cursor = 0
 		for i, r := range m.recs {
 			if r.ID() == prev {
@@ -134,13 +168,14 @@ func (m Sidebar) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.moved()
 		}
 	case doneMsg:
-		m.err = ""
+		m.err, m.note = "", strings.TrimSpace(msg.note)
 		if msg.err != nil {
 			m.err = msg.err.Error()
 		}
 	case tea.MouseMsg:
 		return m.click(msg)
 	case tea.KeyMsg:
+		m.menuAt = time.Time{}
 		switch msg.String() {
 		case "up", "k":
 			if m.cursor > 0 {
@@ -159,20 +194,25 @@ func (m Sidebar) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "x":
 			return m, m.do(m.act.Stop)
 		case "r":
-			return m, m.do(m.act.Resume)
+			fn, id := m.act.Resume, m.selected()
+			if fn == nil || id == "" {
+				return m, nil
+			}
+			return m, func() tea.Msg {
+				var b strings.Builder
+				err := fn(id, &b)
+				return doneMsg{err, b.String()}
+			}
 		case "t":
 			return m, m.do(m.act.Title)
 		case "q":
 			if m.act.Quit != nil {
-				return m, func() tea.Msg { return doneMsg{m.act.Quit()} }
+				return m, func() tea.Msg { return doneMsg{err: m.act.Quit()} }
 			}
-		case "n", "c":
-			fn := m.act.New
-			if msg.String() == "c" {
-				fn = m.act.Shell
-			}
+		case "n", "c", "a":
+			fn := map[string]func() error{"n": m.act.New, "c": m.act.Shell, "a": m.act.AddMachine}[msg.String()]
 			if fn != nil {
-				return m, func() tea.Msg { return doneMsg{fn()} }
+				return m, func() tea.Msg { return doneMsg{err: fn()} }
 			}
 		}
 	}
@@ -188,9 +228,16 @@ func (m Sidebar) click(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 	k := m.rowAt(msg.Y)
 	right := msg.Button == tea.MouseButtonRight
+	m.menuAt = time.Time{}
+	if right {
+		m.menuAt = time.Now()
+	}
 	if k < 0 {
+		if name, menu := m.machineAt(msg.Y), m.act.MachineMenu; right && name != "" && menu != nil {
+			return m, func() tea.Msg { return doneMsg{err: menu(name, msg.X, msg.Y)} }
+		}
 		if menu := m.act.Menu; right && menu != nil {
-			return m, func() tea.Msg { return doneMsg{menu("", msg.X, msg.Y)} }
+			return m, func() tea.Msg { return doneMsg{err: menu("", msg.X, msg.Y)} }
 		}
 		return m, nil
 	}
@@ -201,22 +248,28 @@ func (m Sidebar) click(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		// Select first: the menu's commands work on the selection.
 		if moved && sel != nil {
 			if err := sel(id); err != nil {
-				return doneMsg{err}
+				return doneMsg{err: err}
 			}
 		}
 		switch {
 		case right && menu != nil:
-			return doneMsg{menu(id, msg.X, msg.Y)}
+			return doneMsg{err: menu(id, msg.X, msg.Y)}
 		case !right && show != nil:
-			return doneMsg{show(id)}
+			return doneMsg{err: show(id)}
 		}
 		return nil
 	}
 }
 
+// machineAt is the Owned Machine whose Fleet block View draws on line y, or "".
+func (m Sidebar) machineAt(y int) string {
+	lines, cur, machines := m.render()
+	return machines[y+m.top(len(lines), cur)]
+}
+
 // rowAt is the index in m.recs of the row View draws on line y, or -1.
 func (m Sidebar) rowAt(y int) int {
-	lines, cur := m.render()
+	lines, cur, _ := m.render()
 	y += m.top(len(lines), cur)
 	line := 1 // WORKSPACES
 	for i := 0; i < len(m.recs); {
@@ -314,7 +367,7 @@ func bar(pct float64) string {
 // View is render's lines, scrolled to keep the highlighted row on screen
 // when they are taller than the pane.
 func (m Sidebar) View() string {
-	lines, cur := m.render()
+	lines, cur, _ := m.render()
 	top := m.top(len(lines), cur)
 	if m.height > 0 && len(lines) > m.height {
 		lines = lines[top : top+m.height]
@@ -331,15 +384,15 @@ func (m Sidebar) top(n, cur int) int {
 	return max(0, min(cur-m.height/3, n-m.height))
 }
 
-// render is every line of the sidebar and the line of the highlighted row.
-func (m Sidebar) render() ([]string, int) {
-	cur := 0
+// render is every line of the sidebar, the line of the highlighted row, and
+// the Owned Machine each Fleet line belongs to.
+func (m Sidebar) render() ([]string, int, map[int]string) {
+	cur, machines := 0, map[int]string{}
 	var b []string
 	b = append(b, m.line(styleHeader.Render("WORKSPACES"), ""))
 	if len(m.recs) == 0 {
 		b = append(b, m.line(styleDim.Render("no agents · n new agent"), ""))
 	}
-	running := 0
 	for i := 0; i < len(m.recs); {
 		ws := m.recs[i].Group()
 		j := i
@@ -349,9 +402,6 @@ func (m Sidebar) render() ([]string, int) {
 		b = append(b, m.line("▾ "+ws, rollup(m.recs[i:j])))
 		for k := i; k < j; k++ {
 			r := m.recs[k]
-			if r.State != agent.Stopped {
-				running++
-			}
 			mark, name := "  ", r.Name
 			if r.Title != "" && r.CLI == agent.Shell {
 				name = r.Title // a tab's shell-N name says nothing once it has a title
@@ -369,7 +419,11 @@ func (m Sidebar) render() ([]string, int) {
 				mark, name = styleSelected.Render("› "), styleSelected.Render(name)
 				cur = len(b)
 			}
-			b = append(b, m.line(mark+stateStyle(r.State).Render(symbol(r.State))+" "+name, ""))
+			at := ""
+			if r.Remote() {
+				at = styleDim.Render("@" + r.Machine)
+			}
+			b = append(b, m.line(mark+stateStyle(r.State).Render(symbol(r.State))+" "+name, at))
 			if u := m.use[r.ID()]; u != "" {
 				b = append(b, m.line("    "+styleDim.Render(u), ""))
 			}
@@ -377,30 +431,70 @@ func (m Sidebar) render() ([]string, int) {
 		i = j
 	}
 	b = append(b, "", m.line(styleHeader.Render("FLEET"), ""))
-	if m.machOK {
-		b = append(b, m.line(m.mach.Name, ""))
-		for _, u := range []struct {
-			k string
-			v float64
-		}{{"mem ", m.mach.MemPct}, {"cpu ", m.mach.CPUPct}, {"disk", m.mach.DiskPct}} {
-			// ponytail: fixed 80% line (the default Full threshold); read config.Global if users change it.
-			s := styleDim
-			if u.v >= 80 {
-				s = stateStyle(agent.Blocked)
-			}
-			b = append(b, m.line(fmt.Sprintf("  %s %3.0f%% %s", u.k, u.v, s.Render(bar(u.v))), ""))
+	count := map[string]int{} // not stopped, per Machine
+	for _, r := range m.recs {
+		if r.State != agent.Stopped {
+			count[r.Machine]++
 		}
+	}
+	plural := func(n int) string {
+		if n == 1 {
+			return "agent"
+		}
+		return "agents"
+	}
+	if m.machOK {
+		b = append(b, m.fleetBars("laptop", m.mach)...)
 	} else {
 		b = append(b, m.line("laptop mem/cpu/disk n/a", ""))
 	}
-	agents := "agents"
-	if running == 1 {
-		agents = "agent"
+	b = append(b, m.line(fmt.Sprintf("  %d %s", count["laptop"]+count[""], plural(count["laptop"]+count[""])), ""))
+	for _, o := range m.owned {
+		first := len(b)
+		if !o.Reachable {
+			machines[first] = o.Name
+			b = append(b, m.line(o.Name+"  "+styleDim.Render("unreachable"), ""))
+			continue
+		}
+		b = append(b, m.fleetBars(o.Name, o.Status)...)
+		n := fmt.Sprintf("%d", count[o.Name])
+		if o.Max > 0 {
+			n += fmt.Sprintf("/%d", o.Max)
+		}
+		w := plural(count[o.Name])
+		if o.Max > 0 {
+			w = "agents"
+		}
+		b = append(b, m.line(fmt.Sprintf("  %s %s", n, w), ""))
+		for l := first; l < len(b); l++ {
+			machines[l] = o.Name
+		}
 	}
-	b = append(b, m.line(fmt.Sprintf("%d %s", running, agents), ""))
-	b = append(b, "", m.line(styleDim.Render("c shell · n agent · q quit"), ""))
+	b = append(b, "", m.line(styleDim.Render("n agent · c shell · a server"), ""))
+	if m.note != "" {
+		for _, l := range strings.Split(ansi.Wrap(m.note, m.width-2, " "), "\n") {
+			b = append(b, m.line(styleDim.Render(l), ""))
+		}
+	}
 	if m.err != "" {
 		b = append(b, "", m.line(styleError.Render(ansi.Truncate(m.err, m.width-2, "…")), ""))
 	}
-	return b, cur
+	return b, cur, machines
+}
+
+// fleetBars is a Machine's name and its mem, cpu and disk bars.
+func (m Sidebar) fleetBars(name string, st usage.MachineStatus) []string {
+	b := []string{m.line(name, "")}
+	for _, u := range []struct {
+		k string
+		v float64
+	}{{"mem ", st.MemPct}, {"cpu ", st.CPUPct}, {"disk", st.DiskPct}} {
+		// ponytail: fixed 80% line (the default Full threshold); read config.Global if users change it.
+		s := styleDim
+		if u.v >= 80 {
+			s = stateStyle(agent.Blocked)
+		}
+		b = append(b, m.line(fmt.Sprintf("  %s %3.0f%% %s", u.k, u.v, s.Render(bar(u.v))), ""))
+	}
+	return b
 }

@@ -55,23 +55,42 @@ type Record struct {
 	// Title says what the Agent or tab is about: what its Agent CLI set as
 	// the terminal title (glyphs stripped), or, when TitleSet, what the user
 	// named it (sirb title), which the watcher never overwrites.
-	Title     string    `json:"title,omitempty"`
-	TitleSet  bool      `json:"title_set,omitempty"`
-	Machine   string    `json:"machine"`
-	Root      string    `json:"root"`
-	Worktree  string    `json:"worktree"`
-	Branch    string    `json:"branch"`
-	Base      string    `json:"base"`
-	PaneID    string    `json:"pane_id"`
-	State     State     `json:"state"`
-	Seen      bool      `json:"seen"`
-	SubAgents int       `json:"sub_agents"`
+	Title    string `json:"title,omitempty"`
+	TitleSet bool   `json:"title_set,omitempty"`
+	Machine  string `json:"machine"`
+	Root     string `json:"root"`
+	Worktree string `json:"worktree"`
+	Branch   string `json:"branch"`
+	Base     string `json:"base"`
+	PaneID   string `json:"pane_id"`
+	State    State  `json:"state"`
+	Seen     bool   `json:"seen"`
+	// Container: the CLI runs in a dev container, where sirb's hooks can't
+	// reach, so the screen is watched instead.
+	Container bool `json:"container,omitempty"`
+	SubAgents int  `json:"sub_agents"`
+	// Abandoned are Machines still holding a copy of this Agent from before
+	// it was restarted elsewhere; the Follower removes it once one answers.
+	Abandoned []string `json:"abandoned,omitempty"`
+	// Restarting is the claim ("<pid>:<nonce>") of the sirb restarting this
+	// lost Agent; another restart is refused while that pid is alive.
+	Restarting string `json:"restarting,omitempty"`
+	// Session is the Claude Code conversation a shell tab's claude runs, so
+	// the tab can come back to it after a restart.
+	Session string `json:"session,omitempty"`
+	// Vanished: stopped because its tmux window disappeared (tmux or the
+	// Mac restarted), not by the user. sirb watch reopens it on start.
+	Vanished  bool      `json:"vanished,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // ID is the Agent's "<workspace>/<name>".
 func (r Record) ID() string { return r.Workspace + "/" + r.Name }
+
+// Remote reports whether r runs on an Owned Machine. On the Machine Helper
+// itself Machine is empty: there the Agent is local.
+func (r Record) Remote() bool { return r.Machine != "" && r.Machine != config.Laptop }
 
 // Plain reports whether r is a plain tab: a shell with no Worktree, no
 // branch and no commits (a shell tab with a Worktree is not plain).

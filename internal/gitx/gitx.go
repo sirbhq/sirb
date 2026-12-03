@@ -36,6 +36,11 @@ func run(dir string, env []string, args ...string) (string, error) {
 
 // runTimeout is run with a deadline; 0 means none.
 func runTimeout(timeout time.Duration, dir string, env []string, args ...string) (string, error) {
+	return runStdin(timeout, dir, env, nil, args...)
+}
+
+// runStdin is runTimeout with stdin.
+func runStdin(timeout time.Duration, dir string, env []string, stdin []byte, args ...string) (string, error) {
 	ctx := context.Background()
 	if timeout > 0 {
 		var cancel context.CancelFunc
@@ -45,6 +50,9 @@ func runTimeout(timeout time.Duration, dir string, env []string, args ...string)
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -74,7 +82,21 @@ func Base(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	tree, err := snapshotTree(root, 0)
+	if err != nil {
+		return "", err
+	}
+	if tree == headTree {
+		return headSHA, nil
+	}
+	return out(root, "commit-tree", tree, "-p", headSHA, "-m", "sirb: uncommitted changes")
+}
 
+// snapshotTree writes the tree of dir's working state (tracked changes,
+// staged changes and untracked, non-ignored files) through a copy of its
+// index, so the real index and the files are left untouched. Each git call
+// is bounded by timeout (0: none).
+func snapshotTree(dir string, timeout time.Duration) (string, error) {
 	tmp, err := os.CreateTemp("", "sirb-index-*")
 	if err != nil {
 		return "", err
@@ -82,12 +104,12 @@ func Base(root string) (string, error) {
 	tmp.Close()
 	defer os.Remove(tmp.Name())
 
-	idx, err := out(root, "rev-parse", "--git-path", "index")
+	idx, err := out(dir, "rev-parse", "--git-path", "index")
 	if err != nil {
 		return "", err
 	}
 	if !filepath.IsAbs(idx) {
-		idx = filepath.Join(root, idx)
+		idx = filepath.Join(dir, idx)
 	}
 	if data, err := os.ReadFile(idx); err == nil {
 		if err := os.WriteFile(tmp.Name(), data, 0o600); err != nil {
@@ -98,18 +120,147 @@ func Base(root string) (string, error) {
 	}
 
 	env := []string{"GIT_INDEX_FILE=" + tmp.Name()}
-	if _, err := run(root, env, "add", "-A"); err != nil {
+	if _, err := runTimeout(timeout, dir, env, "add", "-A"); err != nil {
 		return "", err
 	}
-	tree, err := run(root, env, "write-tree")
+	tree, err := runTimeout(timeout, dir, env, "write-tree")
+	return strings.TrimSpace(tree), err
+}
+
+// CheckpointRef writes worktree's full state, untracked non-ignored files
+// included, as a commit whose parent is HEAD to refs/sirb/checkpoints/<agent>.
+// It writes nothing (changed false) when the ref already holds that tree on
+// that HEAD, or when HEAD has no commit yet. The branch, the real index and
+// the files are left untouched.
+func CheckpointRef(worktree, agent string) (sha string, changed bool, err error) {
+	unlock, err := lockWorktree(worktree)
+	if err != nil {
+		return "", false, err
+	}
+	defer unlock()
+	head, err := runTimeout(commitTimeout, worktree, nil, "rev-parse", "--verify", "-q", "HEAD")
+	if err != nil {
+		return "", false, nil // unborn HEAD: nothing to be a child of
+	}
+	head = strings.TrimSpace(head)
+	ref := "refs/sirb/checkpoints/" + agent
+	tree, err := snapshotTree(worktree, commitTimeout)
+	if err != nil {
+		return "", false, err
+	}
+	if old, ok := refTree(worktree, ref); ok && old.tree == tree && old.parents == head {
+		return old.sha, false, nil
+	}
+	sha, err = commitRef(worktree, ref, tree, "sirb: "+agent+" checkpoint", head)
+	return sha, err == nil, err
+}
+
+// SessionRef writes files (paths relative to the CLI's home) as a commit on
+// refs/sirb/sessions/<agent> whose parent is the previous one. It writes
+// nothing (changed false) when the tree is already the ref's. Neither the
+// Worktree's index nor its files are touched.
+func SessionRef(worktree, agent string, files map[string][]byte) (changed bool, err error) {
+	var list strings.Builder
+	for p, b := range files {
+		if !filepath.IsLocal(p) || strings.ContainsAny(p, "\n\t") {
+			return false, fmt.Errorf("session file %q is not a plain path inside home", p)
+		}
+		blob, err := runStdin(commitTimeout, worktree, nil, b, "hash-object", "-w", "--stdin")
+		if err != nil {
+			return false, err
+		}
+		fmt.Fprintf(&list, "100644 blob %s\t%s\n", strings.TrimSpace(blob), filepath.ToSlash(p))
+	}
+	unlock, err := lockWorktree(worktree)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	tmp, err := os.MkdirTemp("", "sirb-index-*")
+	if err != nil {
+		return false, err
+	}
+	defer os.RemoveAll(tmp)
+	env := []string{"GIT_INDEX_FILE=" + filepath.Join(tmp, "index")}
+	if _, err := runStdin(commitTimeout, worktree, env, []byte(list.String()), "update-index", "--add", "--index-info"); err != nil {
+		return false, err
+	}
+	tree, err := runTimeout(commitTimeout, worktree, env, "write-tree")
+	if err != nil {
+		return false, err
+	}
+	tree = strings.TrimSpace(tree)
+	ref := "refs/sirb/sessions/" + agent
+	old, ok := refTree(worktree, ref)
+	if ok && old.tree == tree {
+		return false, nil
+	}
+	var parents []string
+	if ok {
+		parents = append(parents, old.sha)
+	}
+	_, err = commitRef(worktree, ref, tree, "sirb: "+agent+" session", parents...)
+	return err == nil, err
+}
+
+type commitTree struct{ sha, tree, parents string }
+
+// refTree returns the commit ref points at, its tree and its parents
+// (space-separated); false when ref does not exist.
+func refTree(dir, ref string) (commitTree, bool) {
+	s, err := runTimeout(commitTimeout, dir, nil, "log", "-1", "--format=%H %T %P", ref, "--")
+	f := strings.Fields(s)
+	if err != nil || len(f) < 2 {
+		return commitTree{}, false
+	}
+	return commitTree{f[0], f[1], strings.Join(f[2:], " ")}, true
+}
+
+// commitRef commits tree with parents and points ref at it. Like CommitAll it
+// is a sirb snapshot: never signed.
+func commitRef(dir, ref, tree, msg string, parents ...string) (string, error) {
+	args := []string{"commit-tree", "--no-gpg-sign", tree, "-m", msg}
+	for _, p := range parents {
+		args = append(args, "-p", p)
+	}
+	sha, err := runTimeout(commitTimeout, dir, nil, args...)
 	if err != nil {
 		return "", err
 	}
-	tree = strings.TrimSpace(tree)
-	if tree == headTree {
-		return headSHA, nil
+	sha = strings.TrimSpace(sha)
+	if _, err := runTimeout(commitTimeout, dir, nil, "update-ref", ref, sha); err != nil {
+		return "", err
 	}
-	return out(root, "commit-tree", tree, "-p", headSHA, "-m", "sirb: uncommitted changes")
+	return sha, nil
+}
+
+// Refs maps each ref under patterns (for-each-ref patterns: a full name or a
+// prefix ending in /) to its SHA, in one git call.
+func Refs(dir string, patterns ...string) (map[string]string, error) {
+	s, err := out(dir, append([]string{"for-each-ref", "--format=%(refname) %(objectname)"}, patterns...)...)
+	if err != nil {
+		return nil, err
+	}
+	refs := map[string]string{}
+	for _, l := range strings.Split(s, "\n") {
+		if name, sha, ok := strings.Cut(l, " "); ok {
+			refs[name] = sha
+		}
+	}
+	return refs, nil
+}
+
+// DeleteRefs removes the Checkpoint and saved-session refs of agent from the
+// repo at dir. Missing refs are fine.
+func DeleteRefs(dir, agent string) error {
+	_, err := runStdin(commitTimeout, dir, nil, []byte(DeleteRefsInput(agent)), "update-ref", "--stdin")
+	return err
+}
+
+// DeleteRefsInput is the `git update-ref --stdin` input that deletes agent's
+// Checkpoint and saved-session refs.
+func DeleteRefsInput(agent string) string {
+	return "delete refs/sirb/checkpoints/" + agent + "\ndelete refs/sirb/sessions/" + agent + "\n"
 }
 
 // AddWorktree creates a Worktree at path on a new branch started at base.

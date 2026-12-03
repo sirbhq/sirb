@@ -120,9 +120,13 @@ func detachDash(tm *tmux.Client) error {
 
 func sidebarActions(tm *tmux.Client) tui.Actions {
 	return tui.Actions{
-		Load:    agent.List,
-		Machine: usage.Machine,
+		Load:     agent.List,
+		Machine:  usage.Machine,
+		Machines: machineLoads,
 		Usage: func(r agent.Record) agent.Row {
+			if r.Remote() {
+				return remoteRow(r)
+			}
 			return agent.Probe{PanePID: tm.PanePID, Usage: usage.Agent, Tokens: agent.ClaudeTokens}.BuildRow(r)
 		},
 		Show: func(id string) error { return dash.Show(tm, id) },
@@ -136,7 +140,7 @@ func sidebarActions(tm *tmux.Client) tui.Actions {
 			}
 			return agent.Stop(tm, id)
 		},
-		Resume: func(id string) error { return dash.Resume(tm, id) },
+		Resume: func(id string, warn io.Writer) error { return dash.Resume(tm, id, "", warn) },
 		Quit:   func() error { return detachDash(tm) },
 		New: func() error {
 			sirb, err := agent.SirbBinary()
@@ -170,6 +174,22 @@ func sidebarActions(tm *tmux.Client) tui.Actions {
 				rec = &r
 			}
 			_, err = tm.Run(sidebarMenu(sirb, os.Getenv("TMUX_PANE"), rec, x, y, tmux.AtLeast(3, 5))...)
+			return err
+		},
+		MachineMenu: func(name string, x, y int) error {
+			sirb, err := agent.SirbBinary()
+			if err != nil {
+				return err
+			}
+			_, err = tm.Run(machineMenu(sirb, os.Getenv("TMUX_PANE"), name, x, y, tmux.AtLeast(3, 5))...)
+			return err
+		},
+		AddMachine: func() error {
+			sirb, err := agent.SirbBinary()
+			if err != nil {
+				return err
+			}
+			_, err = tm.Run("display-popup", "-E", "-w", addW, "-h", addH, shellQuote(sirb)+" machine add --prompt")
 			return err
 		},
 		Select: dash.SetSelected,

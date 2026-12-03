@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"archive/tar"
 	"bytes"
 	"encoding/json"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/BurntSushi/toml"
@@ -397,5 +399,192 @@ func TestTrustPromptIsBlocked(t *testing.T) {
 		if !a.Blocked(screen) {
 			t.Errorf("%s: trust prompt not blocked", cli)
 		}
+	}
+}
+
+func tarOf(t *testing.T, name string, typ byte, body string) *bytes.Buffer {
+	t.Helper()
+	var b bytes.Buffer
+	tw := tar.NewWriter(&b)
+	if err := tw.WriteHeader(&tar.Header{Name: name, Typeflag: typ, Mode: 0o644, Size: int64(len(body))}); err != nil {
+		t.Fatal(err)
+	}
+	tw.Write([]byte(body))
+	tw.Close()
+	return &b
+}
+
+func TestUnpackProfileRefuses(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		typ  byte
+	}{
+		{"../x", tar.TypeReg}, {"/etc/x", tar.TypeReg}, {".claude/../x", tar.TypeReg},
+		{".ssh/authorized_keys", tar.TypeReg}, {".claude/skills/../../.bashrc", tar.TypeReg},
+		{".claude/CLAUDE.md", tar.TypeSymlink}, {".claudeX/y", tar.TypeReg},
+	} {
+		home := t.TempDir()
+		if err := UnpackProfile(home, tarOf(t, tc.name, tc.typ, "x")); err == nil {
+			t.Errorf("%q (%c) was accepted", tc.name, tc.typ)
+		}
+		if es, _ := os.ReadDir(home); len(es) != 0 {
+			t.Errorf("%q wrote %v", tc.name, es)
+		}
+	}
+	home := t.TempDir()
+	if err := UnpackProfile(home, tarOf(t, ".claude/skills/a/SKILL.md", tar.TypeReg, "hi")); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(home, ".claude/skills/a/SKILL.md")); string(b) != "hi" {
+		t.Fatalf("got %q", b)
+	}
+}
+
+func TestPackProfileSkipsSymlinksOut(t *testing.T) {
+	home, out := t.TempDir(), t.TempDir()
+	os.MkdirAll(filepath.Join(home, ".claude/skills"), 0o755)
+	os.WriteFile(filepath.Join(out, "k"), []byte("secret"), 0o600)
+	os.WriteFile(filepath.Join(home, ".claude/CLAUDE.md"), []byte("ok"), 0o644)
+	os.Symlink(filepath.Join(out, "k"), filepath.Join(home, ".claude/skills/k"))
+	os.Symlink(out, filepath.Join(home, ".claude/agents"))
+	var b bytes.Buffer
+	if err := PackProfile(home, []string{".claude/CLAUDE.md", ".claude/skills", ".claude/agents", ".claude/nope"}, nil, &b); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(b.String(), "secret") {
+		t.Fatal("symlink target packed")
+	}
+	dst := t.TempDir()
+	if err := UnpackProfile(dst, &b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, ".claude/CLAUDE.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(dst, ".claude/skills/k")); err == nil {
+		t.Fatal("symlink copied")
+	}
+}
+
+func TestClaudeJSONConcurrentWriters(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	path := filepath.Join(cfg, ".claude.json")
+	os.WriteFile(path, []byte(`{"keep":1}`), 0o644)
+	const n = 20
+	var wg sync.WaitGroup
+	errs := make(chan error, 2*n)
+	for i := 0; i < n; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			errs <- MergeClaudeMCP(map[string]json.RawMessage{"s" + strconv.Itoa(i): json.RawMessage(`{"env":{"K":"v"}}`)})
+		}()
+		go func() { defer wg.Done(); errs <- trustClaude("/wt/" + strconv.Itoa(i)) }()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, _ := os.ReadFile(path)
+	var top struct {
+		Keep       int
+		McpServers map[string]any `json:"mcpServers"`
+		Projects   map[string]map[string]any
+	}
+	if err := json.Unmarshal(b, &top); err != nil || top.Keep != 1 || len(top.McpServers) != n || len(top.Projects) != n {
+		t.Fatalf("file broken: %v keep=%d servers=%d projects=%d", err, top.Keep, len(top.McpServers), len(top.Projects))
+	}
+	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v", fi.Mode())
+	}
+}
+
+func TestPackProfileSkipsGit(t *testing.T) {
+	home := t.TempDir()
+	os.MkdirAll(filepath.Join(home, ".claude/plugins/p/.git"), 0o755)
+	os.WriteFile(filepath.Join(home, ".claude/plugins/p/.git/obj"), []byte("g"), 0o644)
+	os.WriteFile(filepath.Join(home, ".claude/plugins/p/a"), []byte("a"), 0o644)
+	var b bytes.Buffer
+	if err := PackProfile(home, []string{".claude/plugins"}, nil, &b); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(b.String(), ".git") || !strings.Contains(b.String(), "plugins/p/a") {
+		t.Fatal("wrong contents")
+	}
+}
+
+func TestTrustClaudeAlreadyTrustedDoesNotRewrite(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	path := filepath.Join(cfg, ".claude.json")
+	if err := trustClaude("/wt/a"); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.Stat(path)
+	if err := trustClaude("/wt/a"); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.Stat(path)
+	if !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
+		t.Fatal("file was rewritten")
+	}
+}
+
+func TestInstallCommands(t *testing.T) {
+	want := map[string]string{
+		"claude":   "curl -fsSL https://claude.ai/install.sh | bash",
+		"codex":    "npm install -g @openai/codex",
+		"gemini":   "npm install -g @google/gemini-cli",
+		"opencode": "curl -fsSL https://opencode.ai/install | bash",
+	}
+	for n, c := range want {
+		a, _ := Get(n)
+		if a.Install() != c {
+			t.Errorf("%s: %q", n, a.Install())
+		}
+	}
+}
+
+// A manifest lists files only, skips the plugin cache; the Helper needs only
+// what it lacks or holds differently, and refuses a path outside a Profile.
+func TestProfileManifestAndNeeds(t *testing.T) {
+	home, dst := t.TempDir(), t.TempDir()
+	for p, body := range map[string]string{".claude/CLAUDE.md": "a", ".claude/plugins/p/x": "x", ".claude/plugins/cache/c": "c"} {
+		os.MkdirAll(filepath.Dir(filepath.Join(home, p)), 0o755)
+		os.WriteFile(filepath.Join(home, p), []byte(body), 0o644)
+	}
+	files, err := ProfileManifest(home, []string{".claude/CLAUDE.md", ".claude/plugins"})
+	if err != nil || len(files) != 2 {
+		t.Fatalf("manifest = %+v, %v", files, err)
+	}
+	os.MkdirAll(filepath.Join(dst, ".claude/plugins/p"), 0o755)
+	os.WriteFile(filepath.Join(dst, ".claude/CLAUDE.md"), []byte("a"), 0o644)
+	os.WriteFile(filepath.Join(dst, ".claude/plugins/p/x"), []byte("old"), 0o644)
+	need, err := ProfileNeeds(dst, files)
+	if err != nil || len(need) != 1 || need[0] != ".claude/plugins/p/x" {
+		t.Fatalf("need = %v, %v", need, err)
+	}
+	os.Chmod(filepath.Join(dst, ".claude/CLAUDE.md"), 0o600)
+	if need, _ := ProfileNeeds(dst, files); len(need) != 2 {
+		t.Fatalf("a mode change is not needed: %v", need)
+	}
+	if _, err := ProfileNeeds(dst, []ProfileFile{{Path: ".ssh/authorized_keys"}}); err == nil {
+		t.Fatal("a path outside the Profiles was accepted")
+	}
+}
+
+// A file the user can't read (left by `sudo claude`) is skipped, not fatal.
+func TestProfileManifestSkipsUnreadable(t *testing.T) {
+	home := t.TempDir()
+	os.MkdirAll(filepath.Join(home, ".claude/plugins"), 0o755)
+	os.WriteFile(filepath.Join(home, ".claude/CLAUDE.md"), []byte("hi"), 0o644)
+	os.WriteFile(filepath.Join(home, ".claude/plugins/blocklist.json"), []byte("{}"), 0o000)
+	files, err := ProfileManifest(home, claude{}.Profile())
+	if err != nil || len(files) != 1 || files[0].Path != ".claude/CLAUDE.md" {
+		t.Fatalf("files %v, err %v", files, err)
 	}
 }

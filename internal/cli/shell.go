@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 
 	"github.com/sirbhq/sirb/internal/agent"
+	"github.com/sirbhq/sirb/internal/config"
 	"github.com/sirbhq/sirb/internal/dash"
 	"github.com/spf13/cobra"
 )
@@ -22,10 +24,14 @@ func init() {
 	c.Flags().Bool("worktree", false, "open a shell tab in a new Worktree of this repo instead (branch sirb/<name>)")
 	c.Flags().Bool("force", false, "with --worktree: skip the busy-laptop check")
 	c.Flags().Bool("prompt", false, "no output: open the tab where the selected tab or Agent is and show it in the dashboard (ctrl+b c)")
+	c.Flags().String("on", "", "refused: shell tabs run on the laptop")
 	root.AddCommand(c)
 }
 
 func runShell(cmd *cobra.Command, args []string) error {
+	if on, _ := cmd.Flags().GetString("on"); on != "" && on != config.Laptop {
+		return errors.New("shell tabs run on the laptop; use: sirb machine ssh " + on)
+	}
 	name, _ := cmd.Flags().GetString("name")
 	force, _ := cmd.Flags().GetBool("force")
 	dir, _ := cmd.Flags().GetString("dir")

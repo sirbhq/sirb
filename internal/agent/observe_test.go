@@ -2,7 +2,11 @@ package agent
 
 import (
 	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +59,7 @@ func TestHookBlockedNotifiesOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(*sent) != 1 || (*sent)[0] != "x needs you|"+r.Workspace {
+	if len(*sent) != 1 || (*sent)[0] != "x needs you|x · "+r.Workspace {
 		t.Fatalf("sends = %v", *sent)
 	}
 	if got, _ := Load(r.ID()); got.State != Blocked {
@@ -383,7 +387,7 @@ func TestLoginEnvWarnsWhenKeychainUnavailable(t *testing.T) {
 	var stderr strings.Builder
 
 	getLogin = func(string) (string, string, bool, error) { return "", "", false, errors.New("no keyring") }
-	if got := loginEnv("claude", &stderr); len(got) != 0 {
+	if got, _ := loginEnv("claude", &stderr); len(got) != 0 {
 		t.Fatalf("env = %v", got)
 	}
 	if want := "warning: keychain unavailable (no keyring); starting claude without a saved login\n"; stderr.String() != want {
@@ -392,7 +396,7 @@ func TestLoginEnvWarnsWhenKeychainUnavailable(t *testing.T) {
 
 	stderr.Reset()
 	getLogin = func(string) (string, string, bool, error) { return "TOK", "sek", true, nil }
-	if got := loginEnv("claude", &stderr); got["TOK"] != "sek" || stderr.Len() != 0 {
+	if got, _ := loginEnv("claude", &stderr); got["TOK"] != "sek" || stderr.Len() != 0 {
 		t.Fatalf("env = %v, stderr = %q", got, stderr.String())
 	}
 }
@@ -441,6 +445,198 @@ func waitDone(t *testing.T, r Record) {
 	for stateOf(t, r.ID()) != Done {
 		if time.Now().After(deadline) {
 			t.Fatal("the fake claude's done hook never arrived")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// refSHA is the commit ref points at in dir, "" when there is none.
+func refSHA(t *testing.T, dir, ref string) string {
+	t.Helper()
+	out, err := exec.Command("git", "-C", dir, "rev-parse", "--verify", "-q", ref).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// waitRef waits for the done hook's Checkpoint, written after its State.
+func waitRef(t *testing.T, dir, ref string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for refSHA(t, dir, ref) == "" {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never appeared", ref)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// fakeSessionHome points SaveSession at a temp home and returns it.
+func fakeSessionHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	old := sessionHome
+	sessionHome = func() (string, error) { return home, nil }
+	t.Cleanup(func() { sessionHome = old })
+	return home
+}
+
+func TestWatcherCheckpointsEveryFiveMinutes(t *testing.T) {
+	testCheckpointsEveryFiveMinutes(t, false)
+}
+
+// On a Machine Helper the Checkpoint also saves the conversation.
+func TestHelperWatcherSavesSession(t *testing.T) {
+	testCheckpointsEveryFiveMinutes(t, true)
+}
+
+func testCheckpointsEveryFiveMinutes(t *testing.T, onHelper bool) {
+	gitIdentity(t)
+	home := fakeSessionHome(t)
+	e := newEnv(t)
+	r := e.start(t, "x")
+	waitDone(t, r) // its done hook checkpoints: start from no refs
+	cp, ss := "refs/sirb/checkpoints/x", "refs/sirb/sessions/x"
+	waitRef(t, e.root, cp)
+	sh(t, e.root, "git", "update-ref", "-d", cp)
+	sh(t, e.root, "git", "update-ref", "-d", ss)
+	writeFile(t, filepath.Join(r.Worktree, "wip.txt"), "wip\n", 0o644)
+	conv := filepath.Join(".claude", "projects", regexp.MustCompile(`[^A-Za-z0-9]`).ReplaceAllString(r.Worktree, "-"), "s.jsonl")
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(home, conv)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(home, conv), "{}\n", 0o644)
+
+	if onHelper {
+		t.Setenv("SIRB_HELPER", "1") // after Start: only this Watcher is the helper
+	}
+	var w Watcher
+	t0 := time.Now()
+	if err := w.Observe(e.tm, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Observe(e.tm, t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if refSHA(t, e.root, cp) != "" {
+		t.Fatal("checkpointed before 5 minutes")
+	}
+	if err := w.Observe(e.tm, t0.Add(5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	first := refSHA(t, e.root, cp)
+	if first == "" {
+		t.Fatal("no checkpoint at 5 minutes")
+	}
+	if got := sh(t, e.root, "git", "show", cp+":wip.txt"); got != "wip" {
+		t.Fatalf("wip.txt = %q", got)
+	}
+	if !onHelper {
+		if refSHA(t, e.root, ss) != "" {
+			t.Fatal("the laptop saved a session ref")
+		}
+	} else if got := sh(t, e.root, "git", "show", ss+":"+filepath.ToSlash(conv)); got != "{}" {
+		t.Fatalf("session = %q", got)
+	}
+	session := refSHA(t, e.root, ss)
+	if err := w.Observe(e.tm, t0.Add(10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if refSHA(t, e.root, cp) != first || refSHA(t, e.root, ss) != session {
+		t.Fatal("a new commit when nothing changed")
+	}
+	if dirty := sh(t, r.Worktree, "git", "status", "--porcelain"); dirty != "?? wip.txt" {
+		t.Fatalf("status = %q", dirty)
+	}
+}
+
+func TestDoneCheckpointsAndRmDeletesRefs(t *testing.T) {
+	gitIdentity(t)
+	e := newEnv(t)
+	r := e.start(t, "x")
+	waitDone(t, r)
+	cp := "refs/sirb/checkpoints/x"
+	waitRef(t, e.root, cp)
+	if refSHA(t, e.root, cp+"^{tree}") != refSHA(t, e.root, "sirb/x^{tree}") {
+		t.Fatal("done did not checkpoint the Worktree")
+	}
+	sh(t, e.root, "git", "update-ref", "refs/sirb/sessions/x", "HEAD")
+	if err := Remove(e.tm, r.ID(), false, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{cp, "refs/sirb/sessions/x"} {
+		if refSHA(t, e.root, ref) != "" {
+			t.Fatalf("%s still there", ref)
+		}
+	}
+}
+
+// Done says what finished; a bare shell tab finishing is not worth a ping.
+func TestDoneNotifiesWhatFinished(t *testing.T) {
+	sent := captureSends(t)
+	r := Record{Workspace: "ws", Name: "a", CLI: "claude", Task: "Fix the login bug\nand more", State: Working}
+	if post := transition(&r, Done); post != nil {
+		post()
+	}
+	r.Title = strings.Repeat("t", 70)
+	r.State = Working
+	if post := transition(&r, Done); post != nil {
+		post()
+	}
+	shell := Record{Workspace: "ws", Name: "s", CLI: Shell, State: Working}
+	if post := transition(&shell, Done); post != nil {
+		post()
+	}
+	want := []string{"a finished|Fix the login bug · ws", "a finished|" + strings.Repeat("t", 59) + "… · ws"}
+	if !reflect.DeepEqual(*sent, want) {
+		t.Fatalf("sends = %q", *sent)
+	}
+}
+
+// tmux (or the Mac) restarted: sirb watch reopens what was running, and a
+// tab gets its Claude conversation back. A tab the user stopped stays.
+func TestRestoreAfterServerRestart(t *testing.T) {
+	e := newEnv(t)
+	r := e.start(t, "x")
+	tab, err := StartShell(StartOpts{Dir: e.root, Name: "tab", Tmux: e.tm, SirbPath: sirbBin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := StartShell(StartOpts{Dir: e.root, Name: "kept", Tmux: e.tm, SirbPath: sirbBin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Stop(e.tm, kept.ID()); err != nil {
+		t.Fatal(err)
+	}
+	Update(tab.ID(), func(r *Record) { r.Session = "0b9c2f1e-1111-2222-3333-444455556666" })
+	e.tm.Run("kill-server")
+	var w Watcher // sirb ls on the way: marks, never reopens
+	w.Observe(e.tm, time.Now())
+	if err := e.tm.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	w = Watcher{Restore: true}
+	if err := w.Observe(e.tm, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{r.ID(), tab.ID()} {
+		if got, _ := Load(id); got.State == Stopped || got.Vanished {
+			t.Fatalf("%s not restored: %+v", id, got)
+		}
+	}
+	if got, _ := Load(kept.ID()); got.State != Stopped {
+		t.Fatalf("user-stopped tab came back: %s", got.State)
+	}
+	n, _ := Load(tab.ID())
+	for i := 0; ; i++ {
+		s, _ := e.tm.Run("capture-pane", "-p", "-t", n.PaneID)
+		if strings.Contains(s, "claude --resume 0b9c2f1e-1111-2222-3333-444455556666") {
+			break
+		}
+		if i == 50 {
+			t.Fatalf("no resume typed:\n%s", s)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

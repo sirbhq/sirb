@@ -15,6 +15,7 @@ import (
 	"github.com/sirbhq/sirb/internal/logins"
 	"github.com/sirbhq/sirb/internal/testenv"
 	"github.com/sirbhq/sirb/internal/tmux"
+	"github.com/sirbhq/sirb/internal/usage"
 	"github.com/sirbhq/sirb/internal/workspace"
 )
 
@@ -31,7 +32,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "build sirb: %v\n%s", err, out)
 		os.Exit(1)
 	}
-	localFull = func() (bool, string, error) { return false, "", nil } // never depend on this machine's load
+	laptopStatus = func() (usage.MachineStatus, error) { return usage.MachineStatus{MemAvailGB: 32}, nil } // never depend on this machine's load
 	code := testenv.Main(m)
 	os.RemoveAll(dir)
 	os.Exit(code)
@@ -60,6 +61,10 @@ func newEnv(t *testing.T) *env {
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")
 	t.Setenv("SIRB_HOME", home)
+	// The tmux server, and every hook its panes run, inherit this: no test
+	// reads the real home (Agent CLI conversations, ~/.gitconfig).
+	t.Setenv("HOME", filepath.Join(tmp, "user"))
+	gitIdentity(t)
 	suffix := fmt.Sprintf("%d", rand.Int63())
 	t.Setenv("SIRB_KEYCHAIN_SERVICE", "sirb-test-"+suffix)
 
@@ -371,12 +376,12 @@ func writeFile(t *testing.T, path, content string, mode os.FileMode) {
 	}
 }
 
-// While the laptop is the only Machine, a Full laptop warns and starts.
+// With no Owned Machine, a Full laptop warns and starts.
 func TestStartWarnsWhenFull(t *testing.T) {
 	e := newEnv(t)
-	old := localFull
-	localFull = func() (bool, string, error) { return true, "memory 83% ≥ 80%", nil }
-	t.Cleanup(func() { localFull = old })
+	old := laptopStatus
+	laptopStatus = func() (usage.MachineStatus, error) { return usage.MachineStatus{MemPct: 83, MemAvailGB: 32}, nil }
+	t.Cleanup(func() { laptopStatus = old })
 	var notes []string
 	note := func(s string) { notes = append(notes, s) }
 	if _, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "t", Tmux: e.tm, SirbPath: sirbBin, Note: note}); err != nil {
@@ -384,5 +389,29 @@ func TestStartWarnsWhenFull(t *testing.T) {
 	}
 	if len(notes) != 1 || notes[0] != "laptop is busy (memory 83% ≥ 80%); starting anyway" {
 		t.Fatalf("notes = %q", notes)
+	}
+}
+
+func TestHelperInstallsMissingCLI(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("SIRB_HELPER", "1")
+	t.Setenv("SIRB_TEST_INSTALL", "echo installing-fake; mkdir -p $HOME/.local/bin; printf '#!/bin/sh\\necho fake claude working\\nsleep 60\\n' > $HOME/.local/bin/claude; chmod +x $HOME/.local/bin/claude")
+	e := newEnv(t)
+	// A PATH with no claude on it: just the tools the pane needs.
+	bin := filepath.Join(tmp, "nobin")
+	os.MkdirAll(bin, 0o755)
+	for _, n := range []string{"tmux", "git", "sh", "mkdir", "printf", "chmod", "echo", "sleep", "cat", "env"} {
+		if p, err := exec.LookPath(n); err == nil {
+			os.Symlink(p, filepath.Join(bin, n))
+		}
+	}
+	t.Setenv("PATH", bin)
+	r, err := Start(StartOpts{Dir: e.root, CLI: "claude", Task: "x", Tmux: e.tm, SirbPath: sirbBin, On: "laptop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := e.waitCapture(t, r, "fake claude working")
+	if !strings.Contains(out, "installing-fake") {
+		t.Fatalf("install output not in the pane:\n%s", out)
 	}
 }

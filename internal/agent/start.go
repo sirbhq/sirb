@@ -16,21 +16,12 @@ import (
 	"github.com/sirbhq/sirb/internal/adapter"
 	"github.com/sirbhq/sirb/internal/config"
 	"github.com/sirbhq/sirb/internal/gitx"
+	"github.com/sirbhq/sirb/internal/handoff"
 	"github.com/sirbhq/sirb/internal/logins"
+	"github.com/sirbhq/sirb/internal/place"
 	"github.com/sirbhq/sirb/internal/tmux"
-	"github.com/sirbhq/sirb/internal/usage"
 	"github.com/sirbhq/sirb/internal/workspace"
 )
-
-// localFull reports whether the laptop is Full and why. Tests replace it.
-var localFull = func() (bool, string, error) {
-	g, err := config.LoadGlobal()
-	if err != nil {
-		return false, "", err
-	}
-	full, why := usage.LocalFull(g)
-	return full, why, nil
-}
 
 // StartOpts describes one new Agent.
 type StartOpts struct {
@@ -39,7 +30,9 @@ type StartOpts struct {
 	Task  string
 	Name  string // optional; defaults to a slug of Task
 	Force bool   // skip the Full check (no warning)
-	Tmux  *tmux.Client
+	// On is the Machine to run on; "" lets Placement choose.
+	On   string
+	Tmux *tmux.Client
 	// SirbPath is the sirb binary exec-agent and hooks run. Defaults to the
 	// running executable.
 	SirbPath string
@@ -48,6 +41,26 @@ type StartOpts struct {
 }
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+// OnHelper reports whether this sirb is a Machine Helper (SIRB_HELPER=1):
+// each Agent gets its own tmux session, .sirb.toml comes from the Worktree
+// (Root is a bare repo) and no keychain or desktop notification is used.
+func OnHelper() bool { return os.Getenv("SIRB_HELPER") == "1" }
+
+// Binary is the sirb that Agent windows run: $SIRB_BIN when set (inside an
+// Agent's pane, and in tests), else the running executable.
+func Binary() (string, error) {
+	if b := os.Getenv("SIRB_BIN"); b != "" {
+		return b, nil
+	}
+	return SirbBinary()
+}
+
+// ValidID returns an error unless id is "<workspace>/<name>" of valid names.
+func ValidID(id string) error {
+	_, _, err := splitID(id)
+	return err
+}
 
 // SirbBinary returns the absolute path of the running sirb, symlinks resolved.
 func SirbBinary() (string, error) {
@@ -160,6 +173,9 @@ func placeOf(dir string) string {
 // workDir is where r's window opens: its Worktree, or a plain tab's Dir
 // ($HOME when that is gone).
 func (r Record) workDir() string {
+	if r.Remote() {
+		return r.Root // its Worktree is on the Machine
+	}
 	if !r.Plain() {
 		return r.Worktree
 	}
@@ -188,25 +204,40 @@ func start(o StartOpts) (rec Record, err error) {
 		return Record{}, err
 	}
 	shell := o.CLI == Shell
+	if o.On == "" && !o.Force {
+		o.On = config.Laptop
+		g, err := config.LoadGlobal()
+		if err != nil {
+			return Record{}, err
+		}
+		if shell {
+			// A shell tab always runs on the laptop; a busy laptop only warns.
+			if l, err := laptopCandidate(); err == nil {
+				if _, why := place.Choose(g, l, nil); why != "" {
+					note(why)
+				}
+			}
+		} else if on, why, err := placeNew(g); err == nil {
+			o.On = on
+			if why != "" {
+				note(why)
+			}
+		}
+	}
+	var m config.Machine
+	onMachine := o.On != "" && o.On != config.Laptop
+	if onMachine {
+		if m, err = machineFor(o.On); err != nil {
+			return Record{}, err
+		}
+	}
 	var ad adapter.Adapter
 	if !shell {
 		if ad, err = adapter.Get(o.CLI); err != nil {
 			return Record{}, err
 		}
-		if _, err := exec.LookPath(ad.Binary()); err != nil {
+		if _, err := exec.LookPath(ad.Binary()); err != nil && !onMachine && !OnHelper() {
 			return Record{}, fmt.Errorf("%s is not installed or not on PATH", ad.Binary())
-		}
-	}
-	// While the laptop is the only Machine there is nowhere else to go, so a
-	// Full laptop only warns. ponytail: refuse or place elsewhere once
-	// Owned Machines exist (wave 2).
-	if !o.Force {
-		full, why, err := localFull()
-		if err != nil {
-			return Record{}, err
-		}
-		if full && o.Note != nil {
-			o.Note(fmt.Sprintf("laptop is busy (%s); starting anyway", why))
 		}
 	}
 	sirb := o.SirbPath
@@ -254,6 +285,10 @@ func start(o StartOpts) (rec Record, err error) {
 	if shell {
 		rec.State = Idle
 	}
+	if onMachine {
+		o.SirbPath = sirb
+		return startRemote(o, m, ws, rec)
+	}
 	if err := gitx.AddWorktree(ws.Root, rec.Worktree, rec.Branch, base); err != nil {
 		return Record{}, err
 	}
@@ -265,7 +300,15 @@ func start(o StartOpts) (rec Record, err error) {
 	if !shell && len(cfg.Permissions.Allow) > 0 && !ad.CanPreApprove() {
 		note("note: " + ad.Name() + " can't pre-approve commands; it will ask for each one")
 	}
-	// From here on any failure undoes the Worktree, its branch and the record.
+	return Launch(o.Tmux, rec, sirb, nil)
+}
+
+// Launch saves r, whose Worktree gitx.AddWorktree has just made, and opens
+// its tmux window with extraEnv added to its env (non-secret only: these
+// become tmux -e args). Any failure undoes the
+// Worktree, its branch and the record.
+func Launch(c *tmux.Client, r Record, sirb string, extraEnv map[string]string) (rec Record, err error) {
+	rec = r
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, rollback(rec))
@@ -275,12 +318,9 @@ func start(o StartOpts) (rec Record, err error) {
 	if err = Save(rec); err != nil {
 		return rec, err
 	}
-
-	pane, err := openWindow(o.Tmux, rec, sirb, nil, nil)
-	if err != nil {
+	if rec.PaneID, err = openWindow(c, rec, sirb, extraEnv, nil); err != nil {
 		return rec, err
 	}
-	rec.PaneID = pane
 	return rec, nil
 }
 
@@ -288,10 +328,11 @@ func start(o StartOpts) (rec Record, err error) {
 // it: env for the Agent and its hooks, `sirb exec-agent` (`sirb exec-shell`
 // for a shell tab) as the command, the pane tagged with the Agent. extraEnv adds to the env (Resume adds
 // SIRB_RESUME=1). The new PaneID is saved together with apply's change to the
-// record. A failure after the window exists closes it again.
-func openWindow(c *tmux.Client, rec Record, sirb string, extraEnv map[string]string, apply func(*Record)) (string, error) {
+// record; an apply that returns false saves nothing, and the window is closed
+// again (errStale). A failure after the window exists closes it again.
+func openWindow(c *tmux.Client, rec Record, sirb string, extraEnv map[string]string, apply func(*Record) bool) (string, error) {
 	tenv := map[string]string{"SIRB_AGENT": rec.ID(), "SIRB_BIN": sirb}
-	for _, k := range []string{"SIRB_HOME", "SIRB_KEYCHAIN_SERVICE", "SIRB_TMUX_SOCKET", "PATH"} {
+	for _, k := range []string{"SIRB_HOME", "SIRB_KEYCHAIN_SERVICE", "SIRB_TMUX_SOCKET", "SIRB_HELPER", "SIRB_SSH", "XDG_CONFIG_HOME", "PATH"} {
 		if v := os.Getenv(k); v != "" {
 			tenv[k] = v
 		}
@@ -302,23 +343,58 @@ func openWindow(c *tmux.Client, rec Record, sirb string, extraEnv map[string]str
 	verb := "exec-agent"
 	if rec.CLI == Shell {
 		verb = "exec-shell"
+	} else if rec.Remote() {
+		verb = "exec-remote"
 	}
-	pane, err := c.NewWindow("agents", rec.ID(), rec.workDir(), []string{sirb, verb, rec.ID()}, tenv)
+	cmd := []string{sirb, verb, rec.ID()}
+	var pane string
+	var err error
+	if OnHelper() {
+		// Its own session, so two attached laptops never switch each
+		// other's window. A stopped Agent's session may linger with a dead
+		// pane (remain-on-exit): replace it, but only if it is this Agent's.
+		s := HelperSession(rec)
+		if out, err := c.Run("list-panes", "-s", "-t", "="+s, "-F", "#{@sirb_agent}"); err == nil && strings.TrimSpace(out) == rec.ID() {
+			c.Run("kill-session", "-t", "="+s)
+		}
+		pane, err = c.NewSession(s, rec.workDir(), cmd, tenv)
+	} else {
+		pane, err = c.NewWindow("agents", rec.ID(), rec.workDir(), cmd, tenv)
+	}
 	if err != nil {
 		return "", err
 	}
 	if err := c.TagPane(pane, rec.ID()); err != nil {
 		return "", errors.Join(err, c.Kill(pane))
 	}
+	stale := false
 	if err := Update(rec.ID(), func(r *Record) {
-		r.PaneID = pane
-		if apply != nil {
-			apply(r)
+		if stale = apply != nil && !apply(r); !stale {
+			r.PaneID = pane
 		}
 	}); err != nil {
 		return "", errors.Join(err, c.Kill(pane))
 	}
+	if stale {
+		return "", errors.Join(errStale, c.Kill(pane))
+	}
 	return pane, nil
+}
+
+// errStale is openWindow's error when its apply found the record changed.
+var errStale = errors.New("the record changed meanwhile")
+
+// HelperSession is the tmux session of an Agent on a Machine Helper. "_"
+// never appears in a name, so no two Agents share one.
+func HelperSession(rec Record) string { return "a_" + rec.Workspace + "_" + rec.Name }
+
+// configDir is where rec's .sirb.toml is read: its Root, or on a Machine
+// Helper (whose Root is a bare repo) its Worktree.
+func (r Record) configDir() string {
+	if OnHelper() {
+		return r.Worktree
+	}
+	return r.Root
 }
 
 // rollback undoes a Start that failed after AddWorktree. The branch was
@@ -330,6 +406,9 @@ func rollback(rec Record) error {
 	}
 	if err := os.RemoveAll(config.AgentDir(rec.Workspace, rec.Name)); err != nil {
 		errs = append(errs, err)
+	}
+	if rec.Remote() { // its Worktree and branch are on the Machine
+		return errors.Join(errs...)
 	}
 	if err := gitx.RemoveWorktree(rec.Root, rec.Worktree); err != nil {
 		errs = append(errs, err)
@@ -373,17 +452,53 @@ func setupFailure(err error) (msg string, code int) {
 	return fmt.Sprintf("setup failed (exit %d)", ee.ExitCode()), ee.ExitCode()
 }
 
-// copyExtra copies one extra_files path from root into the Worktree.
-func copyExtra(root, worktree, rel string) error {
+// mustRel is filepath.Rel, or ".." when there is none.
+func mustRel(base, p string) string {
+	r, err := filepath.Rel(base, p)
+	if err != nil {
+		return ".."
+	}
+	return r
+}
+
+// extraFileOK checks one extra_files path: inside root and a regular file.
+// It returns the file's absolute path.
+func extraFileOK(root, rel string) (abs string, err error) {
 	clean := filepath.Clean(rel)
 	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-		return errors.New("path must be inside the Workspace")
+		return "", errors.New("path must be inside the Workspace")
 	}
-	src, err := os.Open(filepath.Join(root, clean))
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return errors.New("file does not exist")
+	abs = filepath.Join(root, clean)
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		rroot, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			return "", err
 		}
+		if !filepath.IsLocal(mustRel(rroot, real)) {
+			return "", errors.New("path must be inside the Workspace")
+		}
+	}
+	info, err := os.Stat(abs)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", errors.New("file does not exist")
+	}
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("not a regular file")
+	}
+	return abs, nil
+}
+
+// copyExtra copies one extra_files path from root into the Worktree.
+func copyExtra(root, worktree, rel string) error {
+	abs, err := extraFileOK(root, rel)
+	if err != nil {
+		return err
+	}
+	src, err := os.Open(abs)
+	if err != nil {
 		return err
 	}
 	defer src.Close()
@@ -391,10 +506,7 @@ func copyExtra(root, worktree, rel string) error {
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() {
-		return errors.New("not a regular file")
-	}
-	dst := filepath.Join(worktree, clean)
+	dst := filepath.Join(worktree, filepath.Clean(rel))
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
@@ -412,20 +524,32 @@ func copyExtra(root, worktree, rel string) error {
 // getLogin reads the saved Provider Login. Tests replace it.
 var getLogin = logins.Get
 
-// loginEnv returns the env var holding the CLI's saved Provider Login, or
-// nothing. With no saved login the CLI runs with the user's own environment;
-// it may already be logged in on this laptop. An unavailable keychain is
-// warned about on stderr, not fatal.
-func loginEnv(cli string, stderr io.Writer) map[string]string {
+// loginEnv returns the env vars holding the CLI's Provider Login, or nothing.
+// With SIRB_LOGIN_SOCK set (a remote Agent) it is taken from the Machine
+// Helper's one-shot socket; failing that is fatal, so the CLI never runs
+// without it. Otherwise, off a Machine Helper, it is the keychain's: with no
+// saved login the CLI runs with the user's own environment, and an
+// unavailable keychain is warned about on stderr, not fatal.
+func loginEnv(cli string, stderr io.Writer) (map[string]string, error) {
+	if sock := os.Getenv("SIRB_LOGIN_SOCK"); sock != "" {
+		env, err := handoff.Receive(sock)
+		if err != nil {
+			return nil, fmt.Errorf("taking the Provider Login: %w", err)
+		}
+		return env, nil
+	}
+	if OnHelper() {
+		return nil, nil
+	}
 	name, secret, ok, err := getLogin(cli)
 	if err != nil {
 		fmt.Fprintf(stderr, "warning: keychain unavailable (%v); starting %s without a saved login\n", err, cli)
-		return nil
+		return nil, nil
 	}
 	if ok && name != "" {
-		return map[string]string{name: secret}
+		return map[string]string{name: secret}, nil
 	}
-	return nil
+	return nil, nil
 }
 
 // Exec prepares and replaces this process with the Agent's CLI. It runs
@@ -440,15 +564,13 @@ func Exec(id string) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := config.LoadWorkspace(rec.Root)
+	cfg, err := config.LoadWorkspace(rec.configDir())
 	if err != nil {
 		return err
 	}
-	sirb := os.Getenv("SIRB_BIN")
-	if sirb == "" {
-		if sirb, err = SirbBinary(); err != nil {
-			return err
-		}
+	sirb, err := Binary()
+	if err != nil {
+		return err
 	}
 	penv, pargs, err := ad.Prepare(config.AgentDir(rec.Workspace, rec.Name), rec.Root, rec.Worktree, cfg.Permissions.Allow, sirb)
 	if err != nil {
@@ -458,14 +580,39 @@ func Exec(id string) error {
 	for k, v := range penv {
 		extra[k] = v
 	}
-	for k, v := range loginEnv(rec.CLI, os.Stderr) {
+	login, err := loginEnv(rec.CLI, os.Stderr)
+	if err != nil {
+		return err
+	}
+	for k, v := range login {
 		extra[k] = v
 	}
 	env := mergeEnv(os.Environ(), extra)
+	argv := ad.Command(rec.Task, os.Getenv("SIRB_RESUME") == "1", pargs)
+	inDC := false
+	// Only on an Owned Machine: on the laptop .devcontainer is ignored, and
+	// the Agent runs with the user's own CLI logins and Profile.
+	if OnHelper() && hasDevcontainerConfig(rec.Worktree) {
+		if inDC = devcontainer(rec.Worktree); !inDC {
+			fmt.Println("dev container found but devcontainer/docker is missing; running on the Machine")
+		}
+	}
+	if rec.Container != inDC {
+		if err := Update(rec.ID(), func(r *Record) { r.Container = inDC }); err != nil {
+			return err
+		}
+	}
+	if inDC {
+		return execInContainer(cfg, rec, ad, argv, env, login, penv)
+	}
 	runSetup(cfg, rec)
 
-	argv := ad.Command(rec.Task, os.Getenv("SIRB_RESUME") == "1", pargs)
-	bin, err := exec.LookPath(argv[0])
+	bin, err := findBinary(argv[0])
+	if err != nil && OnHelper() {
+		// After the login handoff, so a slow install can't use up its
+		// timeout; run with the plain env, never the Provider Login.
+		bin, err = installCLI(ad, rec)
+	}
 	if err != nil {
 		return fmt.Errorf("%s is not installed or not on PATH", argv[0])
 	}
@@ -501,7 +648,7 @@ func ExecShell(id string) error {
 		return err
 	}
 	if !rec.Plain() {
-		cfg, err := config.LoadWorkspace(rec.Root)
+		cfg, err := config.LoadWorkspace(rec.configDir())
 		if err != nil {
 			return err
 		}
@@ -520,3 +667,76 @@ func ExecShell(id string) error {
 	}
 	return syscall.Exec(bin, []string{bin, "-l"}, os.Environ())
 }
+
+// findBinary looks name up in PATH, then where the CLIs' user-space
+// installers put it.
+func findBinary(name string) (string, error) {
+	if p, err := exec.LookPath(name); err == nil {
+		return p, nil
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		for _, d := range []string{".local/bin", ".opencode/bin"} {
+			p := filepath.Join(home, d, name)
+			if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
+				return p, nil
+			}
+		}
+	}
+	return "", exec.ErrNotFound
+}
+
+// installCLI installs ad's CLI in the pane, visibly. SIRB_TEST_INSTALL
+// replaces the command in tests. On failure it prints the fix and exits 1.
+func installCLI(ad adapter.Adapter, rec Record) (string, error) {
+	cmd := ad.Install()
+	if t := os.Getenv("SIRB_TEST_INSTALL"); t != "" {
+		cmd = t
+	}
+	fmt.Printf("%s is not installed; installing: %s\n", ad.Binary(), cmd)
+	c := exec.Command("sh", "-c", cmd)
+	c.Stdout, c.Stderr, c.Stdin = os.Stdout, os.Stderr, os.Stdin
+	err := c.Run()
+	if err == nil {
+		var bin string
+		if bin, err = findBinary(ad.Binary()); err == nil {
+			return bin, nil
+		}
+	}
+	host, _ := os.Hostname()
+	fmt.Printf("could not install %s; install it on %s and run: sirb resume %s\n", ad.Binary(), host, rec.ID())
+	os.Exit(1)
+	return "", err
+}
+
+// execInContainer starts the dev container, runs setup and replaces this
+// process with `docker exec` of the CLI in it. Env values reach docker through
+// its own environment, never its arguments. Hooks can't reach sirb in the
+// container, so the record is marked Container (by Exec) and the screen is
+// watched instead.
+func execInContainer(cfg config.Workspace, rec Record, ad adapter.Adapter, argv, env []string, login, penv map[string]string) error {
+	up, err := devcontainerUp(rec)
+	if err == nil {
+		err = installInContainer(up, ad)
+	}
+	if err != nil {
+		fmt.Printf("%v; fix the dev container and run: sirb resume %s\n", err, rec.ID())
+		os.Exit(1)
+	}
+	if cfg.Setup != "" {
+		c := inContainer(up, cfg.Setup, true)
+		c.Stdout, c.Stderr, c.Stdin = os.Stdout, os.Stderr, os.Stdin
+		if err := c.Run(); err != nil {
+			msg, code := setupFailure(err)
+			fmt.Printf("%s; fix .sirb.toml and run: sirb resume %s\n", msg, rec.ID())
+			os.Exit(code)
+		}
+	}
+	docker, err := exec.LookPath("docker")
+	if err != nil {
+		return err
+	}
+	return syscall.Exec(docker, dockerExecArgs(up.ContainerID, up.RemoteWorkspaceFolder, up.RemoteUser, argv, login, penv), env)
+}
+
+// FindBinary is findBinary for other packages.
+func FindBinary(name string) (string, error) { return findBinary(name) }

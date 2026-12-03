@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sirbhq/sirb/internal/config"
+	"github.com/sirbhq/sirb/internal/usage"
 	"github.com/sirbhq/sirb/internal/workspace"
 )
 
@@ -42,9 +43,9 @@ func (e *env) startTab(t *testing.T, dir, name string) Record {
 func TestStartTabEndToEnd(t *testing.T) {
 	e := newEnv(t)
 	// A plain tab costs little: a Full laptop does not refuse it.
-	old := localFull
-	localFull = func() (bool, string, error) { return true, "memory 90% ≥ 80%", nil }
-	t.Cleanup(func() { localFull = old })
+	old := laptopStatus
+	laptopStatus = func() (usage.MachineStatus, error) { return usage.MachineStatus{MemPct: 90, MemAvailGB: 32}, nil }
+	t.Cleanup(func() { laptopStatus = old })
 
 	dir := realDir(t, "blog")
 	r := e.startTab(t, dir, "")

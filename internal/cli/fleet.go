@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/sirbhq/sirb/internal/agent"
 	"github.com/sirbhq/sirb/internal/config"
+	"github.com/sirbhq/sirb/internal/tui"
 	"github.com/sirbhq/sirb/internal/usage"
 	"github.com/spf13/cobra"
 )
@@ -28,6 +30,46 @@ type fleetRow struct {
 	Agents  int     `json:"agents"` // not stopped
 	Full    bool    `json:"full"`
 	Reason  string  `json:"reason,omitempty"`
+	Max     int     `json:"max_agents"`
+	// Reachable is false for an Owned Machine with no status cache or one
+	// older than 60 s.
+	Reachable bool `json:"reachable"`
+}
+
+const staleAfter = 60 * time.Second
+
+// machineCache is an Owned Machine's last status and whether it is fresh.
+func machineCache(name string) (agent.RemoteStatus, bool) {
+	st, at, ok := agent.MachineStatus(name)
+	return st, ok && time.Since(at) <= staleAfter
+}
+
+// machineLoads is each Owned Machine for the sidebar's Fleet panel.
+func machineLoads() []tui.MachineLoad {
+	g, err := config.LoadGlobal()
+	if err != nil {
+		return nil
+	}
+	var out []tui.MachineLoad
+	for _, m := range g.Machines {
+		st, ok := machineCache(m.Name)
+		out = append(out, tui.MachineLoad{Name: m.Name, Max: m.MaxAgents, Reachable: ok, Status: st.Machine})
+	}
+	return out
+}
+
+// remoteRow is a remote Agent's Usage from its Machine's cache, matched by ID.
+func remoteRow(r agent.Record) agent.Row {
+	st, ok := machineCache(r.Machine)
+	if !ok {
+		return agent.Row{}
+	}
+	for _, a := range st.Agents {
+		if a.ID == r.ID() {
+			return agent.Row{Running: true, UsageOK: true, CPU: a.CPU, Mem: a.MemMB, Tokens: a.Tokens}
+		}
+	}
+	return agent.Row{}
 }
 
 func runFleet(cmd *cobra.Command, args []string) error {
@@ -46,23 +88,42 @@ func runFleet(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	n := 0
+	n := map[string]int{}
 	for _, r := range recs {
 		if r.State != agent.Stopped {
-			n++
+			n[r.Machine]++
 		}
 	}
 	full, why := usage.LocalFull(g)
-	row := fleetRow{Machine: m.Name, Mem: m.MemPct, Disk: m.DiskPct, CPU: m.CPUPct, Agents: n, Full: full, Reason: why}
+	row := fleetRow{Machine: m.Name, Mem: m.MemPct, Disk: m.DiskPct, CPU: m.CPUPct, Agents: n[config.Laptop] + n[""], Full: full, Reason: why, Reachable: true}
 
-	yes := "no"
-	if full {
-		yes = "yes (" + why + ")"
+	rows := []fleetRow{row}
+	for _, om := range g.Machines {
+		st, ok := machineCache(om.Name)
+		f, w := false, ""
+		if ok {
+			f, w = usage.Full(st.Machine, g)
+		}
+		rows = append(rows, fleetRow{Machine: om.Name, Mem: st.Machine.MemPct, Disk: st.Machine.DiskPct, CPU: st.Machine.CPUPct,
+			Agents: n[om.Name], Full: f, Reason: w, Max: om.MaxAgents, Reachable: ok})
 	}
 	var b strings.Builder
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "MACHINE\tMEMORY\tDISK\tCPU\tAGENTS\tFULL")
-	fmt.Fprintf(tw, "%s\t%.0f%%\t%.0f%%\t%.0f%%\t%d\t%s\n", row.Machine, row.Mem, row.Disk, row.CPU, row.Agents, yes)
+	for _, r := range rows {
+		agents, full := fmt.Sprint(r.Agents), "no"
+		if r.Max > 0 {
+			agents += fmt.Sprintf("/%d", r.Max)
+		}
+		if r.Full {
+			full = "yes (" + r.Reason + ")"
+		}
+		if !r.Reachable {
+			fmt.Fprintf(tw, "%s\tunreachable\t\t\t%s\t\n", r.Machine, agents)
+			continue
+		}
+		fmt.Fprintf(tw, "%s\t%.0f%%\t%.0f%%\t%.0f%%\t%s\t%s\n", r.Machine, r.Mem, r.Disk, r.CPU, agents, full)
+	}
 	tw.Flush()
-	return Print(cmd, strings.TrimRight(b.String(), "\n"), []fleetRow{row})
+	return Print(cmd, strings.TrimRight(b.String(), "\n"), rows)
 }

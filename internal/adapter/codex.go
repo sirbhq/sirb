@@ -30,6 +30,11 @@
 //     approval_modal_patch): "Would you like to run the following command?",
 //     "Would you like to make the following edits?", "Press enter to confirm
 //     or esc to cancel". Working shows "• Working (0s • esc to interrupt)".
+//   - Conversation (checked 2026-11-26 on codex-cli 0.172.0, names and the
+//     first line's keys only): ~/.codex/sessions/YYYY/MM/DD/
+//     rollout-<time>-<uuid>.jsonl, first line `{"type":"session_meta",
+//     "payload":{"cwd":...}}`. Codex also keeps state_5.sqlite and
+//     session_index.jsonl; whether `resume --last` needs them is Task 11's.
 package adapter
 
 import (
@@ -42,6 +47,7 @@ type codex struct{}
 
 func (codex) Name() string          { return "codex" }
 func (codex) Binary() string        { return "codex" }
+func (codex) Install() string       { return "npm install -g @openai/codex" }
 func (codex) HasHooks() bool        { return false }
 func (codex) CountsSubAgents() bool { return false }
 func (codex) CanPreApprove() bool   { return false }

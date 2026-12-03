@@ -23,6 +23,7 @@ set -g message-style "fg=default,bg=default"
 set -g message-command-style "fg=default,bg=default"
 set -g mode-style reverse
 set -g copy-mode-position-format ""
+set -s copy-command "pbcopy 2>/dev/null || wl-copy 2>/dev/null || xclip -selection clipboard"
 set -g pane-border-style "fg=colour238"
 set -g pane-active-border-style "fg=colour238"
 set -g pane-border-indicators off
@@ -53,6 +54,28 @@ bind - run-shell ` + cmd("dash split -v") + `
 bind c run-shell ` + cmd("shell --prompt --dir=#{q:pane_current_path}") + `
 bind w select-pane -t dash:0.0
 bind q detach-client
+`
+}
+
+// HelperConf is the Machine Helper's tmux config. Nested inside the
+// dashboard, the inner tmux is invisible: no prefix, no status bar, no
+// keyboard bindings. The mouse works as in stock tmux (wheel scrolls in
+// copy-mode, drag selects), and the copy-mode tables are tmux's defaults.
+// sirb is unused for now; the helper binds nothing to it.
+func HelperConf(sirb string) string {
+	return `set -g remain-on-exit on
+set -g mouse on
+set -g history-limit 50000
+set -g escape-time 10
+set -g status off
+set -g prefix None
+set -g prefix2 None
+unbind -a -T prefix
+unbind -a -T root
+bind -n MouseDown1Pane select-pane -t = \; send-keys -M
+bind -n MouseDrag1Pane if -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -M }
+bind -n WheelUpPane if -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -e }
+bind -n WheelDownPane if -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M }
 `
 }
 
