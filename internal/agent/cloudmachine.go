@@ -1,0 +1,228 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/sirbhq/sirb/internal/adapter"
+	"github.com/sirbhq/sirb/internal/cloud"
+	"github.com/sirbhq/sirb/internal/config"
+	"github.com/sirbhq/sirb/internal/remote"
+)
+
+// HelperVersion is the Machine Helper version CreateCloud installs: this
+// sirb's version. The cli package sets it.
+var HelperVersion = "dev"
+
+// Tests replace these.
+var (
+	providerFor = cloud.For
+	// helperPath is the Machine Helper binary to install ("" picks one).
+	helperPath = ""
+	// cliInstall is the command that installs an Agent CLI on a Cloud Machine.
+	cliInstall = adapter.Adapter.Install
+	// cloudPoll is how often a new instance is asked whether it runs.
+	cloudPoll = 5 * time.Second
+	// cloudSSHWait is how long a running instance gets to answer ssh.
+	cloudSSHWait = 3 * time.Minute
+	// cloudGoneGrace is how long after Create an instance may read as gone:
+	// AWS reports a new instance NotFound for a while (eventual consistency).
+	cloudGoneGrace = 60 * time.Second
+	// cloudRunWait is how long a new instance gets to reach running.
+	cloudRunWait = 10 * time.Minute
+)
+
+// withCloudLock runs fn while holding an exclusive flock on
+// $SIRB_HOME/cloud.lock, so two creates never pick the same name. flock is
+// per open file: fn must not take it again.
+func withCloudLock(fn func() error) error {
+	if err := os.MkdirAll(config.Home(), 0o700); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(filepath.Join(config.Home(), "cloud.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	return fn()
+}
+
+// CreateCloud creates a Cloud Machine in acct, sets it up like `machine add`
+// does and adds it to the config. note gets progress lines. On any failure
+// after the instance exists, the instance is deleted again.
+func CreateCloud(ctx context.Context, acct config.Cloud, note func(string)) (config.Machine, error) {
+	var m config.Machine
+	err := withCloudLock(func() error {
+		var err error
+		m, err = createCloudLocked(ctx, acct, note)
+		return err
+	})
+	return m, err
+}
+
+// nextCloudName is the first free <account>-<n>.
+func nextCloudName(g config.Global, acct string) string {
+	for n := 1; ; n++ {
+		name := fmt.Sprintf("%s-%d", acct, n)
+		if _, ok := config.FindMachine(g, name); !ok {
+			return name
+		}
+	}
+}
+
+// createCloudLocked is CreateCloud for a caller already holding cloud.lock.
+func createCloudLocked(ctx context.Context, acct config.Cloud, note func(string)) (config.Machine, error) {
+	if note == nil {
+		note = func(string) {}
+	}
+	g, err := config.LoadGlobal()
+	if err != nil {
+		return config.Machine{}, err
+	}
+	name := nextCloudName(g, acct.Name)
+	p, err := providerFor(acct)
+	if err != nil {
+		return config.Machine{}, err
+	}
+	clientPub, err := cloud.ClientKey()
+	if err != nil {
+		return config.Machine{}, err
+	}
+	hostPriv, hostPub, err := cloud.HostKey(name)
+	if err != nil {
+		return config.Machine{}, err
+	}
+	user := cloud.User(acct.Provider)
+	price, _ := p.Price(ctx) // only for the note; the instance's own price goes in config
+	note(fmt.Sprintf("creating %s (%s)…", name, describe(acct, price)))
+	in, err := p.Create(ctx, cloud.CreateReq{Name: name, UserData: cloud.UserData(hostPriv, hostPub, user), PubKey: clientPub})
+	if err != nil {
+		return config.Machine{}, fmt.Errorf("creating %s failed (%s)", name, firstLine(err))
+	}
+	m, err := finishCloud(ctx, p, acct, name, user, hostPub, in, note)
+	if err != nil {
+		return config.Machine{}, cleanupCloud(p, name, in.ID, err)
+	}
+	return m, nil
+}
+
+// describe is "cx22, nbg1, $0.0083/h", leaving out what is unknown.
+func describe(acct config.Cloud, price float64) string {
+	var parts []string
+	for _, s := range []string{acct.Type, acct.Region, acct.Zone} {
+		if s != "" {
+			parts = append(parts, s)
+		}
+	}
+	if price > 0 {
+		parts = append(parts, fmt.Sprintf("$%.4f/h", price))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// finishCloud does steps 3 to 7: wait for running and ssh, set the Machine
+// up and add it to config.
+func finishCloud(ctx context.Context, p cloud.Provider, acct config.Cloud, name, user, hostPub string, in cloud.Instance, note func(string)) (config.Machine, error) {
+	in, err := waitRunning(ctx, p, in.ID)
+	if err != nil {
+		return config.Machine{}, err
+	}
+	if err := cloud.TrustHost(name, in.IP, hostPub); err != nil {
+		return config.Machine{}, err
+	}
+	m := config.Machine{Name: name, SSH: user + "@" + in.IP, Cloud: acct.Name, Instance: in.ID, PriceUSD: in.PriceUSD}
+	if m.PriceUSD == 0 {
+		m.PriceUSD, _ = p.Price(ctx)
+	}
+	note("waiting for ssh…")
+	if err := waitSSH(ctx, remote.Dial(m)); err != nil {
+		return config.Machine{}, err
+	}
+	note("installing the Machine Helper…")
+	if _, err := SetupMachine(m, SetupOpts{Version: HelperVersion, Helper: helperPath, Note: note, Install: cliInstall}); err != nil {
+		return config.Machine{}, err
+	}
+	// Step 6 hook (Task 10): write ~/.sirb/cloud.json on the Machine and, on
+	// Hetzner, `arm` the helper. A no-op until Task 10 lands.
+	if err := config.AddMachine(m); err != nil {
+		return config.Machine{}, err
+	}
+	// Step 8 hook (Task 9): record `created` in the spend ledger. A no-op
+	// until Task 9 lands.
+	return m, nil
+}
+
+// waitRunning polls until the instance runs and has an IP. Right after
+// Create it may read as gone for cloudGoneGrace.
+func waitRunning(ctx context.Context, p cloud.Provider, id string) (cloud.Instance, error) {
+	start := time.Now()
+	for {
+		in, err := p.Get(ctx, id)
+		if err != nil {
+			return in, err
+		}
+		if in.State == cloud.Running && in.IP != "" {
+			return in, nil
+		}
+		if in.State == cloud.Gone && time.Since(start) > cloudGoneGrace {
+			return in, errors.New("the server disappeared while starting")
+		}
+		if time.Since(start) > cloudRunWait {
+			return in, fmt.Errorf("the server did not start within %s", cloudRunWait)
+		}
+		if err := sleepCtx(ctx, cloudPoll); err != nil {
+			return in, err
+		}
+	}
+}
+
+// waitSSH runs `ssh true` until it succeeds, for at most cloudSSHWait.
+func waitSSH(ctx context.Context, c remote.Conn) error {
+	deadline := time.Now().Add(cloudSSHWait)
+	for {
+		left := time.Until(deadline)
+		if left <= 0 {
+			return fmt.Errorf("no ssh answer within %s", cloudSSHWait)
+		}
+		_, err := c.RunTimeout(min(left, 15*time.Second), nil, "true")
+		if err == nil {
+			return nil
+		}
+		if err := sleepCtx(ctx, cloudPoll); err != nil {
+			return err
+		}
+	}
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// cleanupCloud deletes a half-made Cloud Machine and says so in the error.
+// It uses its own context: a cancelled create still cleans up.
+func cleanupCloud(p cloud.Provider, name, id string, cause error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cloud.UntrustHost(name)
+	if err := p.Delete(ctx, id); err != nil {
+		return fmt.Errorf("creating %s failed (%s); deleting its server %s also failed (%s): delete it in your cloud console", name, firstLine(cause), id, firstLine(err))
+	}
+	return fmt.Errorf("creating %s failed (%s); the server was deleted", name, firstLine(cause))
+}

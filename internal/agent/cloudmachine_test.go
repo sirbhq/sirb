@@ -1,0 +1,218 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sirbhq/sirb/internal/adapter"
+	"github.com/sirbhq/sirb/internal/cloud"
+	"github.com/sirbhq/sirb/internal/config"
+	"github.com/sirbhq/sirb/internal/testenv"
+)
+
+// fakeProvider is an in-memory cloud: instances run at once on 127.0.0.1
+// (the fake ssh ignores the address).
+type fakeProvider struct {
+	mu      sync.Mutex
+	n       int
+	insts   map[string]cloud.Instance
+	created []cloud.CreateReq
+	deleted []string
+	gone    int // Get reports gone this many times first (AWS eventual consistency)
+}
+
+func newFakeProvider() *fakeProvider { return &fakeProvider{insts: map[string]cloud.Instance{}} }
+
+func (f *fakeProvider) Create(ctx context.Context, r cloud.CreateReq) (cloud.Instance, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.n++
+	in := cloud.Instance{ID: fmt.Sprint(100 + f.n), Name: r.Name, State: cloud.Starting, PriceUSD: 0.0083, Label: r.Name}
+	f.insts[in.ID] = in
+	f.created = append(f.created, r)
+	return in, nil
+}
+
+func (f *fakeProvider) Get(ctx context.Context, id string) (cloud.Instance, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	in, ok := f.insts[id]
+	if !ok {
+		return cloud.Instance{ID: id, State: cloud.Gone}, nil
+	}
+	if f.gone > 0 {
+		f.gone--
+		return cloud.Instance{ID: id, State: cloud.Gone}, nil
+	}
+	in.State, in.IP = cloud.Running, "127.0.0.1"
+	return in, nil
+}
+
+func (f *fakeProvider) Start(ctx context.Context, id string) error { return cloud.ErrNoStop }
+
+func (f *fakeProvider) Delete(ctx context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleted = append(f.deleted, id)
+	delete(f.insts, id)
+	return nil
+}
+
+func (f *fakeProvider) List(ctx context.Context) ([]cloud.Instance, error) { return nil, nil }
+func (f *fakeProvider) Price(ctx context.Context) (float64, error)         { return 0.0083, nil }
+func (f *fakeProvider) Stops() bool                                        { return false }
+
+var hetznerAcct = config.Cloud{Name: "hetzner", Provider: "hetzner", Region: "nbg1", Type: "cx22"}
+
+// cloudEnv isolates sirb's home and config, swaps in fp and shortens waits.
+// It returns the fake remote home.
+func cloudEnv(t *testing.T, fp *fakeProvider) string {
+	t.Helper()
+	tmp := t.TempDir()
+	t.Setenv("SIRB_HOME", filepath.Join(tmp, "home"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "cfg"))
+	t.Setenv("HOME", filepath.Join(tmp, "user"))
+	remoteHome := testenv.FakeSSH(t)
+	oldFor, oldPoll, oldSSH, oldGrace, oldHelper, oldInstall := providerFor, cloudPoll, cloudSSHWait, cloudGoneGrace, helperPath, cliInstall
+	providerFor = func(config.Cloud) (cloud.Provider, error) { return fp, nil }
+	cloudPoll, cloudSSHWait, cloudGoneGrace = 10*time.Millisecond, 20*time.Second, 2*time.Second
+	helperPath = sirbBin
+	cliInstall = func(adapter.Adapter) string { return "true" }
+	t.Cleanup(func() {
+		providerFor, cloudPoll, cloudSSHWait, cloudGoneGrace, helperPath, cliInstall = oldFor, oldPoll, oldSSH, oldGrace, oldHelper, oldInstall
+	})
+	return remoteHome
+}
+
+func TestCreateCloudAddsMachine(t *testing.T) {
+	fp := newFakeProvider()
+	fp.gone = 2 // AWS: NotFound right after Create
+	remoteHome := cloudEnv(t, fp)
+	var notes []string
+	m, err := CreateCloud(context.Background(), hetznerAcct, func(s string) { notes = append(notes, s) })
+	if err != nil {
+		t.Fatal(err, notes)
+	}
+	if m.Name != "hetzner-1" || m.SSH != "root@127.0.0.1" || m.Cloud != "hetzner" || m.Instance != "101" || m.PriceUSD != 0.0083 || m.MaxAgents != 0 {
+		t.Fatalf("machine %+v", m)
+	}
+	g, err := config.LoadGlobal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := config.FindMachine(g, "hetzner-1")
+	if !ok || got != m {
+		t.Fatalf("config %+v", g.Machines)
+	}
+	if _, err := os.Stat(filepath.Join(remoteHome, ".sirb/bin/sirb")); err != nil {
+		t.Fatal("helper not installed:", err)
+	}
+	if pub, ok := cloud.HostPub("hetzner-1"); !ok || !strings.HasPrefix(pub, "ssh-ed25519 ") {
+		t.Fatalf("host not trusted: %q", pub)
+	}
+	r := fp.created[0]
+	if r.Name != "hetzner-1" || !strings.HasPrefix(r.PubKey, "ssh-ed25519 ") || !strings.Contains(r.UserData, "ed25519_private") {
+		t.Fatalf("create request %+v", r)
+	}
+	if want := "creating hetzner-1 (cx22, nbg1, $0.0083/h)…"; len(notes) == 0 || notes[0] != want {
+		t.Fatalf("notes %q", notes)
+	}
+	for _, w := range []string{"waiting for ssh…", "installing the Machine Helper…"} {
+		if !strings.Contains(strings.Join(notes, "\n"), w) {
+			t.Fatalf("notes %q lack %q", notes, w)
+		}
+	}
+	if len(fp.deleted) != 0 {
+		t.Fatal("deleted", fp.deleted)
+	}
+}
+
+func TestCreateFailureDeletesInstance(t *testing.T) {
+	fp := newFakeProvider()
+	cloudEnv(t, fp)
+	cloudSSHWait = time.Second
+	s := filepath.Join(t.TempDir(), "ssh")
+	os.WriteFile(s, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755)
+	t.Setenv("SIRB_SSH", s)
+	start := time.Now()
+	_, err := CreateCloud(context.Background(), hetznerAcct, func(string) {})
+	if err == nil || !strings.HasPrefix(err.Error(), "creating hetzner-1 failed (") || !strings.HasSuffix(err.Error(), "); the server was deleted") || strings.Contains(err.Error(), "\n") {
+		t.Fatal(err)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Fatal("ssh wait not bounded", time.Since(start))
+	}
+	if len(fp.deleted) != 1 || fp.deleted[0] != "101" {
+		t.Fatal("deleted", fp.deleted)
+	}
+	g, _ := config.LoadGlobal()
+	if len(g.Machines) != 0 {
+		t.Fatalf("config changed %+v", g.Machines)
+	}
+	if _, ok := cloud.HostPub("hetzner-1"); ok {
+		t.Fatal("known_hosts line left")
+	}
+}
+
+// An instance that never comes back from gone fails after the grace window.
+func TestCreateGoneAfterGraceFails(t *testing.T) {
+	fp := newFakeProvider()
+	fp.gone = 1 << 30
+	cloudEnv(t, fp)
+	cloudGoneGrace = 50 * time.Millisecond
+	_, err := CreateCloud(context.Background(), hetznerAcct, func(string) {})
+	if err == nil || !strings.Contains(err.Error(), "creating hetzner-1 failed") || len(fp.deleted) != 1 {
+		t.Fatal(err, fp.deleted)
+	}
+}
+
+// A cancelled context still deletes what was created.
+func TestCreateCancelledStillDeletes(t *testing.T) {
+	fp := newFakeProvider()
+	fp.gone = 1 << 30
+	cloudEnv(t, fp)
+	cloudGoneGrace = time.Hour
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	_, err := CreateCloud(ctx, hetznerAcct, func(string) {})
+	if err == nil || !strings.HasSuffix(err.Error(), "the server was deleted") || len(fp.deleted) != 1 {
+		t.Fatal(err, fp.deleted)
+	}
+}
+
+func TestCreateNamesDontCollide(t *testing.T) {
+	fp := newFakeProvider()
+	cloudEnv(t, fp)
+	var wg sync.WaitGroup
+	names := make([]string, 2)
+	errs := make([]error, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m, err := CreateCloud(context.Background(), hetznerAcct, func(string) {})
+			names[i], errs[i] = m.Name, err
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	sort.Strings(names)
+	if names[0] != "hetzner-1" || names[1] != "hetzner-2" {
+		t.Fatal(names)
+	}
+	g, _ := config.LoadGlobal()
+	if len(g.Machines) != 2 {
+		t.Fatalf("config %+v", g.Machines)
+	}
+}

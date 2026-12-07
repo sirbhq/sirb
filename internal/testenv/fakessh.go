@@ -18,7 +18,7 @@ func FakeSSH(t *testing.T) string {
 	sock := "sirb-remote-" + filepath.Base(home)
 	script := `#!/bin/sh
 while [ $# -gt 0 ]; do
-  case "$1" in -o) shift 2;; -t|-tt|--) shift;; *) break;; esac
+  case "$1" in -o|-i) shift 2;; -t|-tt|--) shift;; *) break;; esac
 done
 shift
 cd '` + home + `' || exit 1

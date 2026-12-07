@@ -25,3 +25,15 @@ func UserData(hostPriv, hostPub, user string) string {
 	}
 	return b.String()
 }
+
+// User is the ssh user of a provider's Machines: Hetzner's images log in as
+// root, AWS's Ubuntu image as ubuntu, and GCP's get a sirb user (UserData).
+func User(provider string) string {
+	switch provider {
+	case "aws":
+		return "ubuntu"
+	case "gcp":
+		return "sirb"
+	}
+	return "root"
+}
