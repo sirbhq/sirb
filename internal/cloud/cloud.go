@@ -64,17 +64,20 @@ func For(c config.Cloud) (Provider, error) {
 		if err != nil {
 			return nil, fmt.Errorf("cloud %q: no Hetzner token saved: %w", c.Name, err)
 		}
-		base := os.Getenv("SIRB_HETZNER_API")
-		if base == "" {
-			base = "https://api.hetzner.cloud/v1"
-		}
-		return newHetzner(base, tok, c.Region, c.Type), nil
+		return newHetzner(hetznerBase(), tok, c.Region, c.Type), nil
 	case "gcp":
 		return newGCP(c), nil
 	case "aws":
 		return newAWS(c), nil
 	}
 	return nil, fmt.Errorf("unknown provider %q", c.Provider)
+}
+
+func hetznerBase() string {
+	if b := os.Getenv("SIRB_HETZNER_API"); b != "" {
+		return b
+	}
+	return "https://api.hetzner.cloud/v1"
 }
 
 func service() string {

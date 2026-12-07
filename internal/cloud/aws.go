@@ -50,10 +50,6 @@ func (a *aws) Price(context.Context) (float64, error) { return awsPrice(a.typ), 
 
 // run calls the aws CLI and decodes its JSON output into out (nil to ignore it).
 func (a *aws) run(ctx context.Context, out any, args ...string) error {
-	bin := os.Getenv("SIRB_AWS")
-	if bin == "" {
-		bin = "aws"
-	}
 	if a.profile != "" {
 		args = append(args, "--profile", a.profile)
 	}
@@ -61,6 +57,19 @@ func (a *aws) run(ctx context.Context, out any, args ...string) error {
 		args = append(args, "--region", a.region)
 	}
 	args = append(args, "--output", "json")
+	b, err := a.output(ctx, args...)
+	if err == nil && out != nil && len(b) > 0 {
+		return json.Unmarshal(b, out)
+	}
+	return err
+}
+
+// output runs the aws CLI with exactly args and returns its stdout.
+func (a *aws) output(ctx context.Context, args ...string) ([]byte, error) {
+	bin := os.Getenv("SIRB_AWS")
+	if bin == "" {
+		bin = "aws"
+	}
 	ctx, cancel := context.WithTimeout(ctx, awsTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
@@ -69,28 +78,25 @@ func (a *aws) run(ctx context.Context, out any, args ...string) error {
 	cmd.Stdout, cmd.Stderr = &so, &se
 	err := cmd.Run()
 	if err == nil {
-		if out != nil && so.Len() > 0 {
-			return json.Unmarshal(so.Bytes(), out)
-		}
-		return nil
+		return so.Bytes(), nil
 	}
 	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
-		return errors.New("the aws CLI was not found: install the AWS CLI v2")
+		return nil, errors.New("the aws CLI was not found: install the AWS CLI v2")
 	}
 	if ctx.Err() != nil {
-		return fmt.Errorf("aws timed out after %s", awsTimeout)
+		return nil, fmt.Errorf("aws timed out after %s", awsTimeout)
 	}
 	msg := se.String()
 	for _, s := range []string{"SSO session associated with this profile has expired", "Error loading SSO Token", "Token has expired and refresh failed", "aws sso login"} {
 		if strings.Contains(msg, s) {
-			return fmt.Errorf("aws login expired for profile %s: run aws sso login --profile %s", a.profile, a.profile)
+			return nil, fmt.Errorf("aws login expired for profile %s: run aws sso login --profile %s", a.profile, a.profile)
 		}
 	}
 	line, _, _ := strings.Cut(strings.TrimSpace(msg), "\n")
 	if line == "" {
 		line = err.Error()
 	}
-	return fmt.Errorf("aws: %s", line)
+	return nil, fmt.Errorf("aws: %s", line)
 }
 
 type awsInstance struct {

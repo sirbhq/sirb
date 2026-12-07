@@ -47,11 +47,20 @@ func (g *gcp) Price(context.Context) (float64, error) { return gcpPrice(g.typ), 
 
 // run calls the gcloud CLI and decodes its JSON output into out (nil to ignore it).
 func (g *gcp) run(ctx context.Context, out any, args ...string) error {
+	args = append(args, "--project", g.project, "--zone", g.zone, "--format", "json", "--quiet")
+	b, err := g.output(ctx, args...)
+	if err == nil && out != nil && len(b) > 0 {
+		return json.Unmarshal(b, out)
+	}
+	return err
+}
+
+// output runs the gcloud CLI with exactly args and returns its stdout.
+func (g *gcp) output(ctx context.Context, args ...string) ([]byte, error) {
 	bin := os.Getenv("SIRB_GCLOUD")
 	if bin == "" {
 		bin = "gcloud"
 	}
-	args = append(args, "--project", g.project, "--zone", g.zone, "--format", "json", "--quiet")
 	ctx, cancel := context.WithTimeout(ctx, gcpTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
@@ -60,21 +69,18 @@ func (g *gcp) run(ctx context.Context, out any, args ...string) error {
 	cmd.Stdout, cmd.Stderr = &so, &se
 	err := cmd.Run()
 	if err == nil {
-		if out != nil && so.Len() > 0 {
-			return json.Unmarshal(so.Bytes(), out)
-		}
-		return nil
+		return so.Bytes(), nil
 	}
 	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
-		return errors.New("the gcloud CLI was not found: install the Google Cloud CLI")
+		return nil, errors.New("the gcloud CLI was not found: install the Google Cloud CLI")
 	}
 	if ctx.Err() != nil {
-		return fmt.Errorf("gcloud timed out after %s", gcpTimeout)
+		return nil, fmt.Errorf("gcloud timed out after %s", gcpTimeout)
 	}
 	msg := se.String()
 	for _, s := range []string{"You do not currently have an active account selected", "gcloud auth login", "Reauthentication required"} {
 		if strings.Contains(msg, s) {
-			return errors.New("gcloud is not logged in: run gcloud auth login")
+			return nil, errors.New("gcloud is not logged in: run gcloud auth login")
 		}
 	}
 	line, _, _ := strings.Cut(strings.TrimSpace(msg), "\n")
@@ -82,9 +88,9 @@ func (g *gcp) run(ctx context.Context, out any, args ...string) error {
 		line = err.Error()
 	}
 	if strings.Contains(msg, "was not found") || strings.Contains(msg, "notFound") {
-		return fmt.Errorf("%w: %s", errGCPNotFound, line)
+		return nil, fmt.Errorf("%w: %s", errGCPNotFound, line)
 	}
-	return fmt.Errorf("gcloud: %s", line)
+	return nil, fmt.Errorf("gcloud: %s", line)
 }
 
 type gcpInstance struct {
