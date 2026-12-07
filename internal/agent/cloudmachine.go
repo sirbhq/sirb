@@ -236,3 +236,73 @@ func cleanupCloud(p cloud.Provider, name, id string, cause error, deleted func()
 	deleted()
 	return fmt.Errorf("creating %s failed (%s); the server was deleted", name, firstLine(cause))
 }
+
+// StartCloud starts the stopped Cloud Machine m and waits until it answers
+// ssh. A new IP goes into config and known_hosts (the host key on the server
+// is unchanged). It returns m as it now is.
+func StartCloud(ctx context.Context, m config.Machine, note func(string)) (config.Machine, error) {
+	if note == nil {
+		note = func(string) {}
+	}
+	g, err := config.LoadGlobal()
+	if err != nil {
+		return m, err
+	}
+	acct, ok := config.FindCloud(g, m.Cloud)
+	if !ok {
+		return m, fmt.Errorf("%s: no cloud account named %q; see: sirb cloud ls", m.Name, m.Cloud)
+	}
+	p, err := providerFor(acct)
+	if err != nil {
+		return m, err
+	}
+	note(fmt.Sprintf("starting %s…", m.Name))
+	// A stopping instance can't be started yet.
+	for begin := time.Now(); ; {
+		in, err := p.Get(ctx, m.Instance)
+		if err != nil {
+			return m, err
+		}
+		if in.State != cloud.Stopping || time.Since(begin) > cloudRunWait {
+			break
+		}
+		if err := sleepCtx(ctx, cloudPoll); err != nil {
+			return m, err
+		}
+	}
+	if err := p.Start(ctx, m.Instance); err != nil {
+		return m, fmt.Errorf("starting %s failed (%s)", m.Name, firstLine(err))
+	}
+	// Billing starts with Start: count the boot minutes too.
+	if err := cloud.Record(m.Name, cloud.Running, m.PriceUSD, time.Now()); err != nil {
+		note("could not write the spend ledger: " + err.Error())
+	}
+	in, err := waitRunning(ctx, p, m.Instance)
+	if err != nil {
+		return m, fmt.Errorf("starting %s failed (%s)", m.Name, firstLine(err))
+	}
+	user, host, ok := strings.Cut(m.SSH, "@")
+	if !ok {
+		user, host = "", m.SSH
+	}
+	if host != in.IP {
+		pub, ok := cloud.HostPub(m.Name)
+		if !ok {
+			return m, fmt.Errorf("%s: no trusted host key; remove it and create a new one", m.Name)
+		}
+		m.SSH = in.IP
+		if user != "" {
+			m.SSH = user + "@" + in.IP
+		}
+		if err := config.SetMachineSSH(m.Name, m.SSH); err != nil {
+			return m, err
+		}
+		if err := cloud.TrustHost(m.Name, in.IP, pub); err != nil {
+			return m, err
+		}
+	}
+	if err := waitSSH(ctx, remote.Dial(m)); err != nil {
+		return m, fmt.Errorf("starting %s failed (%s)", m.Name, firstLine(err))
+	}
+	return m, nil
+}

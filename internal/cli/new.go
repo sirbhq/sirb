@@ -62,8 +62,12 @@ func startAgent(cmd *cobra.Command, dir, cli, task string) (agent.Record, error)
 		return agent.Record{}, err
 	}
 	notes := []string{}
+	var consent func(config.Cloud, float64) bool
+	if !asJSON && stdinTerminal(cmd) {
+		consent = func(acct config.Cloud, price float64) bool { return askCreate(cmd, acct, price) }
+	}
 	rec, err := agent.Start(agent.StartOpts{
-		Dir: dir, CLI: cli, Task: task, Name: name, Force: force, On: on, Tmux: tm, SirbPath: sirb,
+		Dir: dir, CLI: cli, Task: task, Name: name, Force: force, On: on, Tmux: tm, SirbPath: sirb, Consent: consent,
 		Note: func(s string) {
 			notes = append(notes, s)
 			if !asJSON {
@@ -76,6 +80,33 @@ func startAgent(cmd *cobra.Command, dir, cli, task string) (agent.Record, error)
 	}
 	human := fmt.Sprintf("%s started on %s · branch %s · attach: sirb attach %s", rec.Name, rec.Machine, rec.Branch, rec.Name)
 	return rec, Print(cmd, human, map[string]any{"agent": rec, "notes": notes})
+}
+
+// stdinTerminal reports whether someone can answer a question on stdin.
+// Tests replace it.
+var stdinTerminal = func(cmd *cobra.Command) bool { return ttyIn(cmd) != nil }
+
+// askCreate asks before a Cloud Machine is created; only y or yes is a yes.
+func askCreate(cmd *cobra.Command, acct config.Cloud, price float64) bool {
+	var parts []string
+	for _, s := range []string{acct.Type, acct.Region, acct.Zone} {
+		if s != "" {
+			parts = append(parts, s)
+		}
+	}
+	parts = append(parts, "about "+perHour(price))
+	fmt.Fprintf(cmd.ErrOrStderr(), "Laptop and servers are busy. Create a Cloud Machine on %s (%s)? [y/N] ", acct.Name, strings.Join(parts, ", "))
+	a, _ := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+	a = strings.ToLower(strings.TrimSpace(a))
+	return a == "y" || a == "yes"
+}
+
+// perHour is "$0.0083/h" under a cent, else "$0.05/h".
+func perHour(usd float64) string {
+	if usd < 0.01 {
+		return fmt.Sprintf("$%.4f/h", usd)
+	}
+	return fmt.Sprintf("$%.2f/h", usd)
 }
 
 // newPrompted asks for the CLI (default: the last one used) and the task,

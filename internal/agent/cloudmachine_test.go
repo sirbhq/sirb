@@ -25,12 +25,19 @@ type fakeProvider struct {
 	insts   map[string]cloud.Instance
 	created []cloud.CreateReq
 	deleted []string
-	gone    int // Get reports gone this many times first (AWS eventual consistency)
+	gone    int                    // Get reports gone this many times first (AWS eventual consistency)
+	delay   time.Duration          // Create takes this long
+	stopped map[string]cloud.State // instances reported stopped/stopping/gone until Start
+	gets    map[string]int         // Get calls per instance
+	started []string
 }
 
-func newFakeProvider() *fakeProvider { return &fakeProvider{insts: map[string]cloud.Instance{}} }
+func newFakeProvider() *fakeProvider {
+	return &fakeProvider{insts: map[string]cloud.Instance{}, stopped: map[string]cloud.State{}, gets: map[string]int{}}
+}
 
 func (f *fakeProvider) Create(ctx context.Context, r cloud.CreateReq) (cloud.Instance, error) {
+	time.Sleep(f.delay)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.n++
@@ -43,6 +50,10 @@ func (f *fakeProvider) Create(ctx context.Context, r cloud.CreateReq) (cloud.Ins
 func (f *fakeProvider) Get(ctx context.Context, id string) (cloud.Instance, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.gets[id]++
+	if st, ok := f.stopped[id]; ok {
+		return cloud.Instance{ID: id, State: st}, nil
+	}
 	in, ok := f.insts[id]
 	if !ok {
 		return cloud.Instance{ID: id, State: cloud.Gone}, nil
@@ -55,7 +66,17 @@ func (f *fakeProvider) Get(ctx context.Context, id string) (cloud.Instance, erro
 	return in, nil
 }
 
-func (f *fakeProvider) Start(ctx context.Context, id string) error { return cloud.ErrNoStop }
+func (f *fakeProvider) Start(ctx context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.stopped[id] != cloud.Stopped {
+		return fmt.Errorf("instance %s is not stopped", id)
+	}
+	delete(f.stopped, id)
+	f.insts[id] = cloud.Instance{ID: id, PriceUSD: 0.0416}
+	f.started = append(f.started, id)
+	return nil
+}
 
 func (f *fakeProvider) Delete(ctx context.Context, id string) error {
 	f.mu.Lock()
