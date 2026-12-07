@@ -84,17 +84,23 @@ type hServer struct {
 	PublicNet struct {
 		IPv4 struct{ IP string } `json:"ipv4"`
 	} `json:"public_net"`
-	ServerType struct {
-		Architecture string `json:"architecture"`
-	} `json:"server_type"`
+	Datacenter struct {
+		Location struct{ Name string } `json:"location"`
+	} `json:"datacenter"`
+	ServerType hType `json:"server_type"`
 }
 
-func (s hServer) instance() Instance {
+// instance converts a server; loc is the fallback location for pricing.
+func (s hServer) instance(loc string) Instance {
+	if l := s.Datacenter.Location.Name; l != "" {
+		loc = l
+	}
+	price, _ := s.ServerType.priceIn(loc)
 	st := map[string]State{"running": Running, "off": Stopped, "initializing": Starting, "starting": Starting, "stopping": Stopping, "deleting": Stopping}[s.Status]
 	if st == "" {
 		st = Starting
 	}
-	return Instance{ID: strconv.FormatInt(s.ID, 10), Name: s.Name, IP: s.PublicNet.IPv4.IP, State: st, Arch: s.ServerType.Architecture, Label: s.Labels["sirb"]}
+	return Instance{ID: strconv.FormatInt(s.ID, 10), Name: s.Name, IP: s.PublicNet.IPv4.IP, State: st, Arch: s.ServerType.Architecture, PriceUSD: price * EURtoUSD, Label: s.Labels["sirb"]}
 }
 
 type hType struct {
@@ -219,8 +225,10 @@ func (h *hetzner) Create(ctx context.Context, r CreateReq) (Instance, error) {
 	if err != nil {
 		return Instance{}, err
 	}
-	in := out.Server.instance()
-	in.PriceUSD = price * EURtoUSD
+	in := out.Server.instance(h.loc)
+	if in.PriceUSD == 0 {
+		in.PriceUSD = price * EURtoUSD
+	}
 	return in, nil
 }
 
@@ -234,7 +242,7 @@ func (h *hetzner) Get(ctx context.Context, id string) (Instance, error) {
 		}
 		return Instance{}, err
 	}
-	return out.Server.instance(), nil
+	return out.Server.instance(h.loc), nil
 }
 
 func (h *hetzner) Delete(ctx context.Context, id string) error {
@@ -253,7 +261,7 @@ func (h *hetzner) List(ctx context.Context) ([]Instance, error) {
 	}
 	var l []Instance
 	for _, s := range out.Servers {
-		l = append(l, s.instance())
+		l = append(l, s.instance(h.loc))
 	}
 	return l, nil
 }

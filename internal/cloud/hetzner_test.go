@@ -148,3 +148,23 @@ func TestTokenRoundTrip(t *testing.T) {
 		t.Fatal("want error")
 	}
 }
+
+const pricedServer = `{"id":5,"name":"a","status":"running","labels":{"sirb":"a"},"public_net":{"ipv4":{"ip":"9.9.9.9"}},"datacenter":{"location":{"name":"fsn1"}},"server_type":{"name":"cx22","architecture":"x86","prices":[{"location":"nbg1","price_hourly":{"gross":"0.01"}},{"location":"fsn1","price_hourly":{"gross":"0.02"}}]}}`
+
+func TestHetznerInstancePrices(t *testing.T) {
+	h := fake(t, &rec{}, func(w http.ResponseWriter, q *http.Request) {
+		if q.URL.Path == "/servers" {
+			io.WriteString(w, `{"servers":[`+pricedServer+`]}`)
+			return
+		}
+		io.WriteString(w, `{"server":`+pricedServer+`}`)
+	})
+	l, err := h.List(context.Background())
+	if err != nil || len(l) != 1 || l[0].PriceUSD < 0.0219 || l[0].PriceUSD > 0.0221 {
+		t.Fatalf("list %+v %v", l, err)
+	}
+	g, err := h.Get(context.Background(), "5")
+	if err != nil || g.PriceUSD < 0.0219 || g.PriceUSD > 0.0221 {
+		t.Fatalf("get %+v %v", g, err)
+	}
+}
