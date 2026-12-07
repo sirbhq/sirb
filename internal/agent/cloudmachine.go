@@ -109,9 +109,20 @@ func createCloudLocked(ctx context.Context, acct config.Cloud, note func(string)
 	if err != nil {
 		return config.Machine{}, fmt.Errorf("creating %s failed (%s)", name, firstLine(err))
 	}
+	// Billing starts at Create, not when the Machine is set up: count the
+	// provisioning minutes too.
+	if in.PriceUSD > 0 {
+		price = in.PriceUSD
+	}
+	record := func(st cloud.State) {
+		if err := cloud.Record(name, st, price, time.Now()); err != nil {
+			note("could not write the spend ledger: " + err.Error())
+		}
+	}
+	record(cloud.Running)
 	m, err := finishCloud(ctx, p, acct, name, user, hostPub, in, note)
 	if err != nil {
-		return config.Machine{}, cleanupCloud(p, name, in.ID, err)
+		return config.Machine{}, cleanupCloud(p, name, in.ID, err, func() { record(cloud.Gone) })
 	}
 	return m, nil
 }
@@ -156,9 +167,6 @@ func finishCloud(ctx context.Context, p cloud.Provider, acct config.Cloud, name,
 	// Hetzner, `arm` the helper. A no-op until Task 10 lands.
 	if err := config.AddMachine(m); err != nil {
 		return config.Machine{}, err
-	}
-	if err := cloud.Record(name, cloud.Running, m.PriceUSD, time.Now()); err != nil {
-		note("could not write the spend ledger: " + err.Error())
 	}
 	return m, nil
 }
@@ -218,12 +226,13 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 
 // cleanupCloud deletes a half-made Cloud Machine and says so in the error.
 // It uses its own context: a cancelled create still cleans up.
-func cleanupCloud(p cloud.Provider, name, id string, cause error) error {
+func cleanupCloud(p cloud.Provider, name, id string, cause error, deleted func()) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	cloud.UntrustHost(name)
 	if err := p.Delete(ctx, id); err != nil {
 		return fmt.Errorf("creating %s failed (%s); deleting its server %s also failed (%s): delete it in your cloud console", name, firstLine(cause), id, firstLine(err))
 	}
+	deleted()
 	return fmt.Errorf("creating %s failed (%s); the server was deleted", name, firstLine(cause))
 }

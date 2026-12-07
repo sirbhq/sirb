@@ -132,6 +132,9 @@ func TestCreateCloudAddsMachine(t *testing.T) {
 	if len(fp.deleted) != 0 {
 		t.Fatal("deleted", fp.deleted)
 	}
+	if l := ledger(t); len(l) != 1 || !strings.Contains(l[0], `"machine":"hetzner-1","state":"running","price_usd":0.0083`) {
+		t.Fatalf("ledger %q", l)
+	}
 }
 
 func TestCreateFailureDeletesInstance(t *testing.T) {
@@ -159,6 +162,20 @@ func TestCreateFailureDeletesInstance(t *testing.T) {
 	if _, ok := cloud.HostPub("hetzner-1"); ok {
 		t.Fatal("known_hosts line left")
 	}
+	l := ledger(t)
+	if len(l) != 2 || !strings.Contains(l[0], `"state":"running"`) || !strings.Contains(l[1], `"state":"gone"`) {
+		t.Fatalf("ledger %q", l)
+	}
+}
+
+// ledger is the lines of the spend ledger.
+func ledger(t *testing.T) []string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(config.Home(), "spend.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(b)), "\n")
 }
 
 // An instance that never comes back from gone fails after the grace window.

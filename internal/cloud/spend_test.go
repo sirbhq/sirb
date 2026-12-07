@@ -1,6 +1,10 @@
 package cloud
 
 import (
+	"encoding/json"
+	"os"
+
+	"github.com/sirbhq/sirb/internal/config"
 	"math"
 	"sync"
 	"testing"
@@ -15,6 +19,21 @@ func spendEnv(t *testing.T) *time.Location {
 	time.Local = loc
 	t.Cleanup(func() { time.Local = old })
 	return loc
+}
+
+// appendRaw writes a ledger line without Record's dedup, for odd histories.
+func appendRaw(m string, s State, p float64, at time.Time) error {
+	if err := os.MkdirAll(config.Home(), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(spendPath(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	b, _ := json.Marshal(spendLine{Machine: m, State: s, PriceUSD: p, At: at.UTC()})
+	_, err = f.Write(append(b, '\n'))
+	return err
 }
 
 func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
@@ -86,5 +105,41 @@ func TestRecordConcurrent(t *testing.T) {
 	wg.Wait()
 	if lines, _ := readSpend(); len(lines) != 1 {
 		t.Fatalf("%d lines, want 1", len(lines))
+	}
+}
+
+// TestTodayEdgeCases pins the cases the daily limit rests on. Local zone is
+// UTC+2; now is 6 Dec 12:00 local; prices are $1/h unless noted.
+func TestTodayEdgeCases(t *testing.T) {
+	loc := spendEnv(t)
+	at := func(d, h, m int) time.Time { return time.Date(2026, 12, d, h, m, 0, 0, loc) }
+	type rec struct {
+		m  string
+		s  State
+		p  float64
+		at time.Time
+	}
+	for _, c := range []struct {
+		name string
+		recs []rec
+		want float64
+	}{
+		{"running since before midnight, no stop: counts from 00:00", []rec{{"a", Running, 1, at(4, 9, 0)}}, 12},
+		{"running, gone, running again: both spans", []rec{
+			{"a", Running, 1, at(6, 1, 0)}, {"a", Gone, 1, at(6, 3, 0)}, {"a", Running, 2, at(6, 10, 0)}}, 2 + 4},
+		{"duplicate running lines count once", []rec{
+			{"a", Running, 1, at(6, 10, 0)}, {"a", Running, 1, at(6, 10, 0)}}, 2},
+		{"out-of-order records are ordered by time", []rec{
+			{"a", Gone, 1, at(6, 3, 0)}, {"a", Running, 1, at(6, 1, 0)}}, 2},
+	} {
+		t.Setenv("SIRB_HOME", t.TempDir())
+		for _, r := range c.recs {
+			if err := appendRaw(r.m, r.s, r.p, r.at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := Today(at(6, 12, 0)); err != nil || !near(got, c.want) {
+			t.Errorf("%s: Today = %v, %v; want %v", c.name, got, err, c.want)
+		}
 	}
 }
