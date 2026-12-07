@@ -157,8 +157,9 @@ func finishCloud(ctx context.Context, p cloud.Provider, acct config.Cloud, name,
 	if err := config.AddMachine(m); err != nil {
 		return config.Machine{}, err
 	}
-	// Step 8 hook (Task 9): record `created` in the spend ledger. A no-op
-	// until Task 9 lands.
+	if err := cloud.Record(name, cloud.Running, m.PriceUSD, time.Now()); err != nil {
+		note("could not write the spend ledger: " + err.Error())
+	}
 	return m, nil
 }
 

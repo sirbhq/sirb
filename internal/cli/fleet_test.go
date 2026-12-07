@@ -186,3 +186,23 @@ func TestFleetJSONMachines(t *testing.T) {
 		t.Fatalf("stale = %v", rows[2])
 	}
 }
+
+func TestFleetJSONToday(t *testing.T) {
+	isolate(t)
+	cfg := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "sirb")
+	os.MkdirAll(cfg, 0o755)
+	read := func() map[string]any {
+		var rows []map[string]any
+		if err := json.Unmarshal([]byte(run(t, "fleet", "--json")), &rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows[0]
+	}
+	if _, ok := read()["today_usd"]; ok {
+		t.Fatal("today_usd without a cloud account")
+	}
+	os.WriteFile(filepath.Join(cfg, "config.toml"), []byte("[[clouds]]\nname = \"hetzner\"\ntype = \"hetzner\"\n"), 0o644)
+	if v, ok := read()["today_usd"]; !ok || v != float64(0) {
+		t.Fatalf("today_usd = %v, %v; want 0", v, ok)
+	}
+}

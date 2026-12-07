@@ -21,6 +21,9 @@ type Actions struct {
 	Machine func() (usage.MachineStatus, error)
 	// Machines is each Owned Machine's last known load.
 	Machines func() []MachineLoad
+	// Today is today's Cloud Machine spend in USD, and whether to show it
+	// (at least one cloud account exists).
+	Today func() (float64, bool)
 	// Usage measures r: CPU, memory and tokens of its running processes.
 	Usage  func(r agent.Record) agent.Row
 	Show   func(id string) error                 // enter
@@ -46,22 +49,27 @@ type MachineLoad struct {
 	Max       int // Agent Limit; 0 = none
 	Reachable bool
 	Status    usage.MachineStatus
+	// State is a Cloud Machine's provider state ("stopped", "starting"); ""
+	// when unknown or not a Cloud Machine.
+	State string
 }
 
 // Sidebar is the dashboard's left pane: Workspaces with their Agents, and
 // the Fleet. It refreshes every second.
 type Sidebar struct {
-	act    Actions
-	recs   []agent.Record
-	use    map[string]string // ID → "4% cpu · 266M · 1.2M tokens", for running Agents
-	mach   usage.MachineStatus
-	machOK bool
-	owned  []MachineLoad
-	cursor int
-	width  int
-	height int // 0 until the first WindowSizeMsg: draw everything
-	err    string
-	note   string // the last action's note, e.g. where a lost Agent restarted
+	act     Actions
+	recs    []agent.Record
+	use     map[string]string // ID → "4% cpu · 266M · 1.2M tokens", for running Agents
+	mach    usage.MachineStatus
+	machOK  bool
+	owned   []MachineLoad
+	today   float64
+	todayOK bool
+	cursor  int
+	width   int
+	height  int // 0 until the first WindowSizeMsg: draw everything
+	err     string
+	note    string // the last action's note, e.g. where a lost Agent restarted
 	// menuAt is when a right click opened a tmux menu: tmux 3.8 lets a pane's
 	// output draw over an open menu, so new data waits until the next click
 	// or key (the menu has closed by then), or menuHold.
@@ -79,6 +87,8 @@ type (
 		mach     usage.MachineStatus
 		machErr  error
 		machines []MachineLoad
+		today    float64
+		todayOK  bool
 		err      error
 	}
 	doneMsg struct {
@@ -95,7 +105,7 @@ func tick() tea.Cmd {
 }
 
 func (m Sidebar) refresh() tea.Cmd {
-	load, machine, use, machines := m.act.Load, m.act.Machine, m.act.Usage, m.act.Machines
+	load, machine, use, machines, today := m.act.Load, m.act.Machine, m.act.Usage, m.act.Machines, m.act.Today
 	return func() tea.Msg {
 		var d dataMsg
 		if load != nil {
@@ -114,6 +124,9 @@ func (m Sidebar) refresh() tea.Cmd {
 		}
 		if machines != nil {
 			d.machines = machines()
+		}
+		if today != nil {
+			d.today, d.todayOK = today()
 		}
 		return d
 	}
@@ -158,6 +171,7 @@ func (m Sidebar) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		prev := m.selected()
 		m.err = ""
 		m.recs, m.use, m.mach, m.machOK, m.owned = groupByWorkspace(msg.recs), msg.use, msg.mach, msg.machErr == nil, msg.machines
+		m.today, m.todayOK = msg.today, msg.todayOK
 		m.cursor = 0
 		for i, r := range m.recs {
 			if r.ID() == prev {
@@ -453,7 +467,11 @@ func (m Sidebar) render() ([]string, int, map[int]string) {
 		first := len(b)
 		if !o.Reachable {
 			machines[first] = o.Name
-			b = append(b, m.line(o.Name+"  "+styleDim.Render("unreachable"), ""))
+			what := "unreachable"
+			if o.State != "" {
+				what = o.State
+			}
+			b = append(b, m.line(o.Name+"  "+styleDim.Render(what), ""))
 			continue
 		}
 		b = append(b, m.fleetBars(o.Name, o.Status)...)
@@ -469,6 +487,9 @@ func (m Sidebar) render() ([]string, int, map[int]string) {
 		for l := first; l < len(b); l++ {
 			machines[l] = o.Name
 		}
+	}
+	if m.todayOK {
+		b = append(b, m.line(fmt.Sprintf("today $%.2f", m.today), ""))
 	}
 	b = append(b, "", m.line(styleDim.Render("n agent · c shell · a server"), ""))
 	if m.note != "" {

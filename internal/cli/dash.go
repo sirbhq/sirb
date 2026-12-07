@@ -123,6 +123,7 @@ func sidebarActions(tm *tmux.Client) tui.Actions {
 		Load:     agent.List,
 		Machine:  usage.Machine,
 		Machines: machineLoads,
+		Today:    todaySpend,
 		Usage: func(r agent.Record) agent.Row {
 			if r.Remote() {
 				return remoteRow(r)

@@ -349,3 +349,35 @@ func TestSidebarHoldsWhileMenuOpen(t *testing.T) {
 		t.Fatal("still holding after a key")
 	}
 }
+
+// TestSidebarCloudAccount: with a cloud account the Fleet panel shows today's
+// spend and each Cloud Machine's state; without one it shows neither.
+func TestSidebarCloudAccount(t *testing.T) {
+	m := NewSidebar(Actions{})
+	m, _ = step(t, m, tea.WindowSizeMsg{Width: 34, Height: 30})
+	m, _ = step(t, m, dataMsg{recs: fleet(), mach: usage.MachineStatus{Name: "laptop", MemPct: 78, CPUPct: 41, DiskPct: 85},
+		machines: []MachineLoad{{Name: "box-1", State: "stopped"}, {Name: "box-2", State: "starting"}, {Name: "gcp-1"}},
+		today:    0.42, todayOK: true})
+	got := m.View()
+	golden := filepath.Join("testdata", "sidebar_cloud.golden")
+	if *update {
+		if err := os.WriteFile(golden, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		t.Fatalf("View() =\n%s\nwant\n%s", got, want)
+	}
+	for _, s := range []string{"today $0.42", "box-1  stopped", "box-2  starting", "gcp-1  unreachable"} {
+		if !strings.Contains(got, s) {
+			t.Fatalf("want %q:\n%s", s, got)
+		}
+	}
+	if v := loaded(t, Actions{}).View(); strings.Contains(v, "today") {
+		t.Fatalf("no spend without a cloud account:\n%s", v)
+	}
+}
