@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sirbhq/sirb/internal/agent"
+	"github.com/sirbhq/sirb/internal/helper"
 	"github.com/sirbhq/sirb/internal/tmux"
 	"github.com/spf13/cobra"
 )
@@ -25,6 +26,11 @@ func init() {
 			// Its own loop: a Machine slow to answer never holds up the
 			// local Agents. It ends with this process.
 			go everySecond(func() error { return f.Follow(tm, time.Now()) }, func() bool { return true })
+			if agent.OnHelper() {
+				// A Cloud Machine (~/.sirb/cloud.json) stops or deletes
+				// itself when Idle; on an Owned Machine this does nothing.
+				go everySecond(helper.IdlePass(func(s string) { hookLog("idle: " + s) }), func() bool { return true })
+			}
 			everySecond(func() error { return w.Observe(tm, time.Now()) }, func() bool {
 				// Without a tmux server there is nothing to watch, and this
 				// window is going away with it.

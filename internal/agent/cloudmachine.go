@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -36,6 +38,8 @@ var (
 	cloudGoneGrace = 60 * time.Second
 	// cloudRunWait is how long a new instance gets to reach running.
 	cloudRunWait = 10 * time.Minute
+	// cloudToken reads a cloud account's token from the keychain.
+	cloudToken = cloud.Token
 )
 
 // withCloudLock runs fn while holding an exclusive flock on
@@ -163,12 +167,53 @@ func finishCloud(ctx context.Context, p cloud.Provider, acct config.Cloud, name,
 	if _, err := SetupMachine(m, SetupOpts{Version: HelperVersion, Helper: helperPath, Note: note, Install: cliInstall}); err != nil {
 		return config.Machine{}, err
 	}
-	// Step 6 hook (Task 10): write ~/.sirb/cloud.json on the Machine and, on
-	// Hetzner, `arm` the helper. A no-op until Task 10 lands.
+	note("arming idle stop…")
+	if err := armCloud(remote.Dial(m), acct, m); err != nil {
+		return config.Machine{}, err
+	}
 	if err := config.AddMachine(m); err != nil {
 		return config.Machine{}, err
 	}
 	return m, nil
+}
+
+// cloudInfo is ~/.sirb/cloud.json on a Cloud Machine (helper.CloudInfo).
+type cloudInfo struct {
+	Machine      string `json:"machine"`
+	Provider     string `json:"provider"`
+	Instance     string `json:"instance"`
+	IdleMinutes  int    `json:"idle_minutes"`
+	BlockedHours int    `json:"blocked_hours"`
+}
+
+// armCloud writes ~/.sirb/cloud.json on the new Machine, so its helper stops
+// or deletes it when Idle, and on Hetzner hands the helper's watch the token
+// it deletes the server with, on ssh stdin. A failure fails the create: a
+// Hetzner server that can never delete itself bills overnight.
+func armCloud(c remote.Conn, acct config.Cloud, m config.Machine) error {
+	g, err := config.LoadGlobal()
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(cloudInfo{Machine: m.Name, Provider: acct.Provider, Instance: m.Instance,
+		IdleMinutes: g.CloudCfg.IdleMinutes, BlockedHours: g.CloudCfg.BlockedHours})
+	if err != nil {
+		return err
+	}
+	if _, err := c.Run(bytes.NewReader(b), "sh", "-c", "umask 077 && mkdir -p ~/.sirb && cat > ~/.sirb/cloud.json"); err != nil {
+		return fmt.Errorf("write cloud.json: %w", err)
+	}
+	if acct.Provider != "hetzner" {
+		return nil
+	}
+	tok, err := cloudToken(acct.Name)
+	if err != nil {
+		return fmt.Errorf("cloud %q: no Hetzner token saved: %w", acct.Name, err)
+	}
+	if _, err := c.Run(strings.NewReader(tok+"\n"), remote.HelperPath, "helper", "arm"); err != nil {
+		return fmt.Errorf("arm the Machine Helper: %w", err)
+	}
+	return nil
 }
 
 // waitRunning polls until the instance runs and has an IP. Right after

@@ -185,7 +185,8 @@ func (h *Helper) Status() (Status, error) {
 	}
 	p := agent.NewProbe(h.Tmux)
 	p.DiffStat = nil // the laptop diffs its fetched Result Branch
-	st := Status{Machine: m, Agents: []AgentStatus{}}
+	idle := readIdleState()
+	st := Status{Machine: m, Agents: []AgentStatus{}, Armed: idle.Armed, IdleSince: idle.IdleSince}
 	refs := map[string]map[string]string{} // by bare repo: one git call each
 	for _, r := range recs {
 		row := p.BuildRow(r)

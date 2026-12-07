@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -90,6 +91,9 @@ func (f *fakeProvider) List(ctx context.Context) ([]cloud.Instance, error) { ret
 func (f *fakeProvider) Price(ctx context.Context) (float64, error)         { return 0.0083, nil }
 func (f *fakeProvider) Stops() bool                                        { return false }
 
+// hetznerTestToken is the fake Hetzner token CreateCloud arms the helper with.
+const hetznerTestToken = "hz-test-token-5f3a9c"
+
 var hetznerAcct = config.Cloud{Name: "hetzner", Provider: "hetzner", Region: "nbg1", Type: "cx22"}
 
 // cloudEnv isolates sirb's home and config, swaps in fp and shortens waits.
@@ -101,13 +105,14 @@ func cloudEnv(t *testing.T, fp *fakeProvider) string {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "cfg"))
 	t.Setenv("HOME", filepath.Join(tmp, "user"))
 	remoteHome := testenv.FakeSSH(t)
-	oldFor, oldPoll, oldSSH, oldGrace, oldHelper, oldInstall := providerFor, cloudPoll, cloudSSHWait, cloudGoneGrace, helperPath, cliInstall
+	oldFor, oldPoll, oldSSH, oldGrace, oldHelper, oldInstall, oldToken := providerFor, cloudPoll, cloudSSHWait, cloudGoneGrace, helperPath, cliInstall, cloudToken
 	providerFor = func(config.Cloud) (cloud.Provider, error) { return fp, nil }
+	cloudToken = func(string) (string, error) { return hetznerTestToken, nil } // never the keychain
 	cloudPoll, cloudSSHWait, cloudGoneGrace = 10*time.Millisecond, 20*time.Second, 2*time.Second
 	helperPath = sirbBin
 	cliInstall = func(adapter.Adapter) string { return "true" }
 	t.Cleanup(func() {
-		providerFor, cloudPoll, cloudSSHWait, cloudGoneGrace, helperPath, cliInstall = oldFor, oldPoll, oldSSH, oldGrace, oldHelper, oldInstall
+		providerFor, cloudPoll, cloudSSHWait, cloudGoneGrace, helperPath, cliInstall, cloudToken = oldFor, oldPoll, oldSSH, oldGrace, oldHelper, oldInstall, oldToken
 	})
 	return remoteHome
 }
@@ -152,6 +157,27 @@ func TestCreateCloudAddsMachine(t *testing.T) {
 	}
 	if len(fp.deleted) != 0 {
 		t.Fatal("deleted", fp.deleted)
+	}
+	// Idle handling: cloud.json marks the Cloud Machine, and its watch was
+	// armed with the token without it reaching the remote disk.
+	info := filepath.Join(remoteHome, ".sirb/cloud.json")
+	b, err := os.ReadFile(info)
+	if want := `{"machine":"hetzner-1","provider":"hetzner","instance":"101","idle_minutes":15,"blocked_hours":2}`; err != nil || string(b) != want {
+		t.Fatalf("cloud.json %q (%v), want %q", b, err, want)
+	}
+	if fi, _ := os.Stat(info); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("cloud.json mode %v", fi.Mode())
+	}
+	var st RemoteStatus
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline) && !st.Armed; time.Sleep(200 * time.Millisecond) {
+		st, err = pollWithin(m, 30*time.Second) // the watch publishes it within a second
+	}
+	if err != nil || !st.Armed {
+		t.Fatalf("helper status: armed %v, %v", st.Armed, err)
+	}
+	out, err := exec.Command("grep", "-rl", "-D", "skip", hetznerTestToken, remoteHome).CombinedOutput()
+	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 { // 1: no match
+		t.Fatalf("token on the remote disk (grep: %v):\n%s", err, out)
 	}
 	if l := ledger(t); len(l) != 1 || !strings.Contains(l[0], `"machine":"hetzner-1","state":"running","price_usd":0.0083`) {
 		t.Fatalf("ledger %q", l)
@@ -252,5 +278,16 @@ func TestCreateNamesDontCollide(t *testing.T) {
 	g, _ := config.LoadGlobal()
 	if len(g.Machines) != 2 {
 		t.Fatalf("config %+v", g.Machines)
+	}
+}
+
+// A Hetzner Machine that could never delete itself is not kept.
+func TestCreateFailsWhenArmFails(t *testing.T) {
+	fp := newFakeProvider()
+	cloudEnv(t, fp)
+	cloudToken = func(string) (string, error) { return "", fmt.Errorf("no token") }
+	_, err := CreateCloud(context.Background(), hetznerAcct, func(string) {})
+	if err == nil || !strings.HasSuffix(err.Error(), "the server was deleted") || len(fp.deleted) != 1 {
+		t.Fatal(err, fp.deleted)
 	}
 }

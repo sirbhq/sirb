@@ -38,6 +38,12 @@ type RemoteStatus struct {
 	Machine usage.MachineStatus
 	Agents  []RemoteAgent
 	Version string
+	// Armed: a Hetzner Cloud Machine's watch holds the token it deletes its
+	// server with. A rebooted helper starts unarmed; the laptop arms it again.
+	Armed bool `json:"armed"`
+	// IdleSince is when a Cloud Machine became Idle; nil while busy or on an
+	// Owned Machine.
+	IdleSince *time.Time `json:"idle_since,omitempty"`
 }
 
 const (
