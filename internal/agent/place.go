@@ -237,6 +237,16 @@ func createOrReuse(ctx context.Context, o StartOpts, g config.Global, acct, only
 			}
 			return nil
 		}
+		if within {
+			// A parallel `sirb new` may have spent since: no yes was given,
+			// so the limit must still hold. Never ask while holding the lock.
+			if spent, within = withinLimit(g, price, time.Now()); !within {
+				if o.Consent == nil {
+					return errNoConsent
+				}
+				return errors.New("no Machine has room and the daily limit is now used up; run sirb new again to be asked")
+			}
+		}
 		m, err := createCloudLocked(ctx, a, note)
 		if err != nil {
 			return err

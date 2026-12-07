@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -275,5 +276,40 @@ func TestOnAccount(t *testing.T) {
 	g, _ = config.LoadGlobal()
 	if on, err := onAccount(context.Background(), StartOpts{}, g, "hetzner", note); err != nil || on != "hetzner-1" || len(fp.created) != 1 {
 		t.Fatalf("reuse: on %q, err %v, created %d", on, err, len(fp.created))
+	}
+}
+
+// Two `sirb new` without a terminal and a limit of exactly one hour: the
+// second can't reuse hetzner-1 (it doesn't answer) and the limit, checked
+// again under the lock, no longer holds: one Create and one errNoConsent.
+func TestConcurrentLimitRecheckedUnderLock(t *testing.T) {
+	fp := newFakeProvider()
+	fp.delay = 300 * time.Millisecond
+	busyCloudEnv(t, fp, "[cloud]\ndaily_limit_usd = 0.0083\n") // hetzner-1 never answers a poll
+	var wg sync.WaitGroup
+	ons := make([]string, 2)
+	errs := make([]error, 2)
+	notes := make([][]string, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ons[i], errs[i] = placeAndSettle(t, nil, &notes[i])
+		}()
+	}
+	wg.Wait()
+	ok, refused := 0, 0
+	for i := range 2 {
+		switch {
+		case errs[i] == nil && ons[i] == "hetzner-1":
+			ok++
+		case errors.Is(errs[i], errNoConsent):
+			refused++
+		default:
+			t.Fatalf("placement %d: %q %v %q", i, ons[i], errs[i], notes[i])
+		}
+	}
+	if ok != 1 || refused != 1 || len(fp.created) != 1 {
+		t.Fatalf("ok %d, refused %d, created %d", ok, refused, len(fp.created))
 	}
 }
