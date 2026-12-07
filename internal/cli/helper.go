@@ -102,8 +102,11 @@ func init() {
 		}
 		return hp.Resume(a[0], req.Login)
 	})
-	// ack <id> <sha>: the laptop fetched the Agent's Checkpoint sha.
-	verb("ack <id> <sha>", 2, func(_ *cobra.Command, _ *helper.Helper, a []string) error { return helper.Ack(a[0], a[1]) })
+	// ack: the laptop fetched the Agent's Checkpoint and saved conversation
+	// (session "-" when it has none).
+	verb("ack <id> <checkpoint-sha> <session-sha>", 3, func(_ *cobra.Command, _ *helper.Helper, a []string) error {
+		return helper.Ack(a[0], a[1], a[2])
+	})
 	// arm (Hetzner): the token on stdin goes to the running watch's memory.
 	verb("arm", 0, func(cmd *cobra.Command, _ *helper.Helper, _ []string) error {
 		tok, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 8192))

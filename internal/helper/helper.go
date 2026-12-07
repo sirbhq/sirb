@@ -78,6 +78,13 @@ func (h *Helper) Start(req StartReq) (agent.Record, error) {
 	if req.Base == "" {
 		return agent.Record{}, errors.New("no Base commit")
 	}
+	// Not while the Idle decision runs: it must see this Agent, or finish
+	// before it exists.
+	unlock, err := lockIdle()
+	if err != nil {
+		return agent.Record{}, err
+	}
+	defer unlock()
 	if req.Branch == "" {
 		req.Branch = "sirb/" + req.Name
 	}
@@ -220,6 +227,11 @@ type ResumeReq struct{ Login map[string]string }
 // Resume reopens a stopped Agent, handing it login like Start. If the Agent
 // never takes it, the Agent is stopped again: it never runs without it.
 func (h *Helper) Resume(id string, login map[string]string) error {
+	unlock, err := lockIdle() // like Start: a resumed Agent keeps the Machine up
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	env := map[string]string{}
 	wait, err := serveLogin(login, env)
 	if err != nil {

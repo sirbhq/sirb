@@ -31,13 +31,18 @@ type fakeIdle struct {
 	logs    []string
 	cpErr   error
 	stopErr error
+	delErr  error
 	shas    map[string]string // checkpoint ref per Agent ID
+	sess    map[string]string // session ref per Agent ID
+	recs    []agent.Record    // what the last Tick got; List returns it plus extra
+	extra   []agent.Record    // Agents started while the pass ran
+	locks   int
 }
 
 func newFakeIdle(t *testing.T, provider string) *fakeIdle {
 	t.Helper()
 	t.Setenv("SIRB_HOME", t.TempDir())
-	f := &fakeIdle{now: t0, shas: map[string]string{}}
+	f := &fakeIdle{now: t0, shas: map[string]string{}, sess: map[string]string{}}
 	f.Idle = &Idle{
 		Now:   func() time.Time { return f.now },
 		Since: t0,
@@ -46,15 +51,20 @@ func newFakeIdle(t *testing.T, provider string) *fakeIdle {
 			f.calls = append(f.calls, "checkpoint "+r.ID())
 			return f.cpErr
 		},
-		CheckpointSHA: func(r agent.Record) string { return f.shas[r.ID()] },
-		Acked:         acked, // the real ~/.sirb/acked files that Ack writes
+		Refs:  func(r agent.Record) (string, string) { return f.shas[r.ID()], f.sess[r.ID()] },
+		Acked: acked, // the real ~/.sirb/acked files that Ack writes
+		Lock: func() (func(), error) {
+			f.locks++
+			return func() {}, nil
+		},
+		List: func() ([]agent.Record, error) { return append(append([]agent.Record{}, f.recs...), f.extra...), nil },
 		Stop: func() error {
 			f.calls = append(f.calls, "stop")
 			return f.stopErr
 		},
 		Delete: func(token string) error {
 			f.calls = append(f.calls, "delete "+token)
-			return nil
+			return f.delErr
 		},
 		Log: func(s string) { f.logs = append(f.logs, s) },
 	}
@@ -63,6 +73,7 @@ func newFakeIdle(t *testing.T, provider string) *fakeIdle {
 
 func (f *fakeIdle) at(d time.Duration, recs ...agent.Record) {
 	f.now = t0.Add(d)
+	f.recs = recs
 	f.Tick(recs)
 }
 
@@ -190,14 +201,14 @@ func TestIdleSelfDeleteNeedsAck(t *testing.T) {
 		t.Fatalf("waiting logged again within the hour: %q", f.logs[n:])
 	}
 	// An old ack is not enough.
-	if err := Ack("ws/a", strings.Repeat("cd", 20)); err != nil {
+	if err := Ack("ws/a", strings.Repeat("cd", 20), "-"); err != nil {
 		t.Fatal(err)
 	}
 	f.at(41*time.Minute, a)
 	if len(got) != 0 {
 		t.Fatalf("deleted on a stale ack: %q", got)
 	}
-	if err := Ack("ws/a", sha); err != nil {
+	if err := Ack("ws/a", sha, "-"); err != nil {
 		t.Fatal(err)
 	}
 	f.at(42*time.Minute, a)
@@ -230,14 +241,112 @@ func TestIdleNoCheckpointRefKeepsUp(t *testing.T) {
 	}
 }
 
-func TestAckRefusesBadInput(t *testing.T) {
-	t.Setenv("SIRB_HOME", t.TempDir())
-	for _, c := range [][2]string{{"../x", strings.Repeat("a", 40)}, {"ws/a", "nothex"}, {"ws/a", ""}} {
-		if err := Ack(c[0], c[1]); err == nil {
-			t.Errorf("Ack(%q, %q) succeeded", c[0], c[1])
+// The ack must cover the saved conversation too: a newer session with an
+// unchanged Checkpoint is not fetched yet.
+func TestIdleDeleteNeedsSessionAck(t *testing.T) {
+	f := newFakeIdle(t, "hetzner")
+	f.Arm("tok")
+	c1, s1, s2 := strings.Repeat("c1", 20), strings.Repeat("51", 20), strings.Repeat("52", 20)
+	f.shas["ws/a"], f.sess["ws/a"] = c1, s1
+	if err := Ack("ws/a", c1, s1); err != nil {
+		t.Fatal(err)
+	}
+	f.Checkpoint = func(r agent.Record) error { // the idle Checkpoint saves a newer conversation
+		f.sess[r.ID()] = s2
+		return nil
+	}
+	a := rec("a", agent.Done, t0)
+	f.at(20*time.Minute, a)
+	if f.count("delete") != 0 {
+		t.Fatalf("deleted before the new conversation was fetched: %q", f.calls)
+	}
+	if err := Ack("ws/a", c1, s2); err != nil {
+		t.Fatal(err)
+	}
+	f.at(21*time.Minute, a)
+	if f.count("delete") != 1 {
+		t.Fatalf("calls %q", f.calls)
+	}
+}
+
+// A failed Stop or Delete is retried once a minute, not every second.
+func TestIdleRetriesAtMostEveryMinute(t *testing.T) {
+	for _, prov := range []string{"aws", "hetzner"} {
+		f := newFakeIdle(t, prov)
+		f.Arm("tok")
+		f.stopErr, f.delErr = errors.New("refused"), errors.New("refused")
+		a := agent.Record{Workspace: agent.Tabs, Name: "shell", State: agent.Idle, UpdatedAt: t0}
+		for s := 0; s <= 60; s++ {
+			f.at(15*time.Minute+time.Duration(s)*time.Second, a)
+		}
+		if n := f.count("stop") + f.count("delete"); n < 1 || n > 2 {
+			t.Fatalf("%s: %d attempts in 60 s: %q", prov, n, f.calls)
+		}
+		if len(f.logs) != 1 {
+			t.Fatalf("%s: logs %q", prov, f.logs)
 		}
 	}
-	if err := Ack("ws/a", strings.Repeat("a", 40)); err != nil {
+}
+
+// An Agent started while the pass ran (seen under the lock) keeps the
+// Machine up.
+func TestIdleNewAgentUnderLockKeepsUp(t *testing.T) {
+	for _, prov := range []string{"gcp", "hetzner"} {
+		f := newFakeIdle(t, prov)
+		f.Arm("tok")
+		f.extra = []agent.Record{rec("new", agent.Done, t0)} // not even busy: a new ID is enough
+		a := agent.Record{Workspace: agent.Tabs, Name: "shell", State: agent.Idle, UpdatedAt: t0}
+		f.at(15*time.Minute, a)
+		if f.locks != 1 || f.count("stop")+f.count("delete") != 0 {
+			t.Fatalf("%s: locks %d, calls %q", prov, f.locks, f.calls)
+		}
+		f.extra = []agent.Record{{Workspace: agent.Tabs, Name: "shell", State: agent.Working, UpdatedAt: t0}}
+		f.recs = nil
+		f.at(16*time.Minute, a) // same IDs, but busy now
+		if f.count("stop")+f.count("delete") != 0 {
+			t.Fatalf("%s: calls %q", prov, f.calls)
+		}
+	}
+}
+
+// helper start waits for the Idle decision's lock.
+func TestStartTakesIdleLock(t *testing.T) {
+	base := setup(t)
+	unlock, err := lockIdle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHelper(t)
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.Start(StartReq{Workspace: "ws", Name: "a", CLI: "claude", Task: "t", Base: base})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("start finished while the idle lock was held: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("start never finished")
+	}
+}
+
+func TestAckRefusesBadInput(t *testing.T) {
+	t.Setenv("SIRB_HOME", t.TempDir())
+	sha := strings.Repeat("a", 40)
+	for _, c := range [][3]string{{"../x", sha, "-"}, {"ws/a", "nothex", "-"}, {"ws/a", "", "-"}, {"ws/a", sha, ""}, {"ws/a", sha, "x y"}} {
+		if err := Ack(c[0], c[1], c[2]); err == nil {
+			t.Errorf("Ack(%q, %q, %q) succeeded", c[0], c[1], c[2])
+		}
+	}
+	if err := Ack("ws/a", sha, sha); err != nil {
 		t.Fatal(err)
 	}
 	fi, err := os.Stat(filepath.Join(config.Home(), "acked", "ws", "a"))
