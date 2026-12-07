@@ -69,6 +69,8 @@ func For(c config.Cloud) (Provider, error) {
 			base = "https://api.hetzner.cloud/v1"
 		}
 		return newHetzner(base, tok, c.Region, c.Type), nil
+	case "aws":
+		return newAWS(c), nil
 	}
 	return nil, fmt.Errorf("unknown provider %q", c.Provider)
 }
