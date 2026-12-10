@@ -14,7 +14,7 @@ Cloud Machines: when the laptop and your servers are busy, Agents run on a serve
 - A Cloud Machine shuts itself down when it has had no working or blocked Agent for 15 minutes (`idle_minutes`), even with the laptop closed. AWS and GCP Machines stop and keep their disk; Hetzner bills stopped servers, so a Hetzner Machine deletes itself, but only after the laptop holds its latest Checkpoints. A blocked Agent keeps it up for 2 hours (`blocked_hours`).
 - A stopped AWS or GCP Machine is deleted after 24 hours (`delete_after_hours`), once its work is fetched. Agents on a stopped Machine show as stopped, not lost, and `sirb resume` or `sirb machine start` starts it again.
 - `sirb machine rm` on a Cloud Machine fetches its work, then deletes the server. It asks first and refuses while an Agent there is running.
-- Spend: `sirb fleet` and the dashboard's Fleet panel show each Cloud Machine's price per hour, its state (running, stopped) and today's total. `sirb cloud ls` flags an instance sirb does not track, so a forgotten one cannot keep billing unseen.
+- Spend: `sirb fleet` shows today's Cloud Machine total (`today_usd` in `--json`). The dashboard's Fleet panel shows it too, with each running Cloud Machine's price per hour, `idle · stops in N min` while it is Idle, and `stopped` while stopped. `sirb cloud ls` lists every instance with its state and price per hour and flags one sirb does not track, so a forgotten one cannot keep billing unseen.
 - Real-cloud smoke tests (`go test -tags cloud ./internal/cloud -run Real`, with `SIRB_REAL_HETZNER`, `SIRB_REAL_AWS` or `SIRB_REAL_GCP`), for developers; each run costs under $0.05.
 
 ### Safe by design
