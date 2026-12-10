@@ -309,6 +309,34 @@ func TestIdleNewAgentUnderLockKeepsUp(t *testing.T) {
 	}
 }
 
+// An Agent updated while the pass ran (a resumed tab: same ID, Idle,
+// UpdatedAt now) restarts the Idle clock under the lock.
+func TestIdleFreshUpdateUnderLockKeepsUp(t *testing.T) {
+	for _, prov := range []string{"aws", "hetzner"} {
+		f := newFakeIdle(t, prov)
+		f.Arm("tok")
+		a := agent.Record{Workspace: agent.Tabs, Name: "shell", State: agent.Idle, UpdatedAt: t0}
+		resumed := a
+		resumed.UpdatedAt = t0.Add(15 * time.Minute)
+		f.List = func() ([]agent.Record, error) { return []agent.Record{resumed}, nil }
+		f.at(15*time.Minute, a)
+		if f.locks != 1 || f.count("stop")+f.count("delete") != 0 {
+			t.Fatalf("%s: locks %d, calls %q", prov, f.locks, f.calls)
+		}
+		if s := f.IdleSince(); s == nil || !s.Equal(resumed.UpdatedAt) {
+			t.Fatalf("%s: idle since %v, want %v", prov, s, resumed.UpdatedAt)
+		}
+		f.at(29*time.Minute, resumed)
+		if f.count("stop")+f.count("delete") != 0 {
+			t.Fatalf("%s: stopped 14 min after the resume: %q", prov, f.calls)
+		}
+		f.at(30*time.Minute, resumed)
+		if f.count("stop")+f.count("delete") != 1 {
+			t.Fatalf("%s: calls %q", prov, f.calls)
+		}
+	}
+}
+
 // helper start waits for the Idle decision's lock.
 func TestStartTakesIdleLock(t *testing.T) {
 	base := setup(t)

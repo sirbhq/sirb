@@ -265,7 +265,14 @@ func (i *Idle) Tick(agents []agent.Record) {
 		i.fail(fmt.Errorf("idle, but not stopping: %w", err))
 		return
 	}
-	if _, busy := i.idleStart(fresh, since, now); busy || !sameAgents(agents, fresh) {
+	// A resumed tab or an Agent that just finished is not busy, but its
+	// fresh UpdatedAt restarts the Idle clock.
+	if fs, busy := i.idleStart(fresh, since, now); busy || now.Sub(fs) < idleFor || !sameAgents(agents, fresh) {
+		if !busy {
+			i.mu.Lock()
+			i.idleSince = &fs
+			i.mu.Unlock()
+		}
 		i.Log("idle, but an Agent started meanwhile: staying up")
 		return
 	}
