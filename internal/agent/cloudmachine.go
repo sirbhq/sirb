@@ -74,12 +74,25 @@ func CreateCloud(ctx context.Context, acct config.Cloud, note func(string)) (con
 	return m, err
 }
 
-// nextCloudName is the first free <account>-<n>.
-func nextCloudName(g config.Global, acct string) string {
+// nextCloudName is the first free <account>-<n>: not in the config, and
+// not the Machine of any Agent record (a forgotten Machine's Agents still
+// name it; a new Machine of that name would take their place).
+func nextCloudName(g config.Global, acct string) (string, error) {
+	recs, err := List()
+	if err != nil {
+		return "", err
+	}
+	used := map[string]bool{}
+	for _, r := range recs {
+		used[r.Machine] = true
+		for _, a := range r.Abandoned {
+			used[a] = true
+		}
+	}
 	for n := 1; ; n++ {
 		name := fmt.Sprintf("%s-%d", acct, n)
-		if _, ok := config.FindMachine(g, name); !ok {
-			return name
+		if _, ok := config.FindMachine(g, name); !ok && !used[name] {
+			return name, nil
 		}
 	}
 }
@@ -93,7 +106,10 @@ func createCloudLocked(ctx context.Context, acct config.Cloud, note func(string)
 	if err != nil {
 		return config.Machine{}, err
 	}
-	name := nextCloudName(g, acct.Name)
+	name, err := nextCloudName(g, acct.Name)
+	if err != nil {
+		return config.Machine{}, err
+	}
 	p, err := providerFor(acct)
 	if err != nil {
 		return config.Machine{}, err
@@ -344,7 +360,8 @@ func startCloudLocked(ctx context.Context, m config.Machine, note func(string)) 
 	}
 	switch in.State {
 	case cloud.Gone:
-		return m, fmt.Errorf("%s: %w", m.Name, errGone)
+		// Not errGone: a single gone is not proof (see goneConfirmed).
+		return m, fmt.Errorf("starting %s failed (its provider does not find instance %s)", m.Name, m.Instance)
 	case cloud.Running, cloud.Starting:
 		// Started already (another sirb new or resume): only wait.
 	default:

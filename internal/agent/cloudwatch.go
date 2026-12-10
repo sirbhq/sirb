@@ -35,8 +35,9 @@ var (
 const (
 	// orphanListEvery: provider List calls are slow (AWS, GCP CLIs).
 	orphanListEvery = time.Hour
-	// orphanNoteEvery: an orphan instance is announced once a day.
-	orphanNoteEvery = 24 * time.Hour
+	// noteEvery: an orphan instance, or a Machine the sweep could not
+	// delete, is announced once a day.
+	noteEvery = 24 * time.Hour
 	// idleGrace is how long past idle_minutes a Hetzner Machine may stay up
 	// before the laptop deletes it itself.
 	idleGrace = 5 * time.Minute
@@ -96,7 +97,8 @@ func startIfStopped(name string, note func(string)) error {
 		return nil // the provider can't say: let ssh tell
 	case in.State == cloud.Running:
 		return nil
-	case in.State == cloud.Gone:
+	}
+	if goneConfirmed(ctx, g, m, in.State, time.Now()) {
 		if err := withCloudLock(func() error {
 			if cur, ok := current(name); ok {
 				return forgetCloud(cur, time.Now())
@@ -107,8 +109,54 @@ func startIfStopped(name string, note func(string)) error {
 		}
 		return fmt.Errorf("%s: %w", name, errGone)
 	}
+	if in.State == cloud.Gone {
+		// Not confirmed yet (a provider can say gone by mistake): unreachable.
+		return fmt.Errorf("%s is unreachable: its provider does not find the instance; try again in a minute", name)
+	}
 	_, err = StartCloud(ctx, m, note)
 	return err
+}
+
+func gonePath(name string) string { return filepath.Join(config.Home(), "machines", name+".gone") }
+
+// goneConfirmed reports whether Cloud Machine m is surely gone, given that
+// its provider just answered s. A single gone is not enough (GCP reads a
+// broad "was not found" as gone; AWS is eventually consistent): gone must
+// come on two Gets at least cloudAskEvery apart (the first is remembered in
+// machines/<name>.gone), and the instance must be absent from the
+// provider's List. Any other answer forgets the first gone.
+func goneConfirmed(ctx context.Context, g config.Global, m config.Machine, s cloud.State, now time.Time) bool {
+	if s != cloud.Gone {
+		os.Remove(gonePath(m.Name))
+		return false
+	}
+	var first time.Time
+	if b, err := os.ReadFile(gonePath(m.Name)); err != nil || first.UnmarshalText(b) != nil {
+		b, _ := now.MarshalText()
+		writeAtomic(gonePath(m.Name), b)
+		return false
+	}
+	if now.Sub(first) < cloudAskEvery {
+		return false
+	}
+	acct, ok := config.FindCloud(g, m.Cloud)
+	if !ok {
+		return false
+	}
+	p, err := providerFor(acct)
+	if err != nil {
+		return false
+	}
+	ins, err := p.List(ctx)
+	if err != nil {
+		return false
+	}
+	for _, in := range ins {
+		if in.ID == m.Instance {
+			return false
+		}
+	}
+	return true
 }
 
 // --- what the watcher learned, for the Fleet panel ---
@@ -199,6 +247,18 @@ func (f *Follower) cloudCheck(m config.Machine, now time.Time, busy bool) (handl
 		if err != nil {
 			return false, fmt.Errorf("%s: asking its provider: %w", m.Name, err)
 		}
+		g, err := config.LoadGlobal()
+		if err != nil {
+			return false, err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		sure := goneConfirmed(ctx, g, m, s, now)
+		cancel()
+		if s == cloud.Gone && !sure {
+			// Unconfirmed: unreachable, the wave 2 rules; stopped Agents stay.
+			f.cloudSt[m.Name] = ""
+			return false, nil
+		}
 		if err := f.setCloud(m, s, now); err != nil {
 			return false, err
 		}
@@ -209,7 +269,7 @@ func (f *Follower) cloudCheck(m config.Machine, now time.Time, busy bool) (handl
 			return true, nil
 		}
 		return true, stopAgentsOn(m.Name)
-	case s == cloud.Gone:
+	case s == cloud.Gone: // confirmed
 		delete(f.cloudSt, m.Name)
 		return true, withCloudLock(func() error {
 			g, err := config.LoadGlobal()
@@ -366,6 +426,7 @@ func forgetCloud(m config.Machine, at time.Time) error {
 	errs := []error{config.RemoveMachine(m.Name), cloud.UntrustHost(m.Name), cloud.Record(m.Name, cloud.Gone, m.PriceUSD, at)}
 	os.Remove(machineCachePath(m.Name))
 	os.Remove(cloudStatePath(m.Name))
+	os.Remove(gonePath(m.Name))
 	errs = append(errs, stopAgentsOn(m.Name))
 	return errors.Join(errs...)
 }
@@ -450,9 +511,9 @@ func current(name string) (config.Machine, bool) {
 }
 
 // sweepStopped deletes AWS/GCP Machine m once it has been stopped for
-// delete_after_hours (by the ledger: since the laptop saw it stop). With
-// unfetched work it starts m, fetches, and deletes only when everything is
-// on the laptop.
+// delete_after_hours (by the ledger: since the laptop saw it stop). It
+// always starts m and fetches first, and deletes only when everything is on
+// the laptop; when that fails the user hears of it once a day.
 func sweepStopped(ctx context.Context, g config.Global, m config.Machine, now time.Time) error {
 	hours := g.CloudCfg.DeleteAfterHours
 	if hours <= 0 {
@@ -470,52 +531,62 @@ func sweepStopped(ctx context.Context, g config.Global, m config.Machine, now ti
 		if err != nil {
 			return fmt.Errorf("%s: %w", m.Name, err)
 		}
-		switch in.State {
-		case cloud.Gone:
+		switch {
+		case goneConfirmed(ctx, g, m, in.State, now):
 			return forgetCloud(m, now)
-		case cloud.Stopped:
-		default:
-			return nil // started since: not idle any more
+		case in.State != cloud.Stopped:
+			return nil // started since (not idle any more), or an unconfirmed gone
 		}
 		recs, err := List()
 		if err != nil {
 			return err
 		}
-		if st, _, ok := MachineStatus(m.Name); ok && fetched(m, st, recs, true) {
-			return deleteCloudLocked(ctx, m, nil)
-		}
-		// Its work isn't all on the laptop: start it and fetch first.
-		m, err = startCloudLocked(ctx, m, nil)
-		if err != nil {
-			return fmt.Errorf("%s: starting it to fetch its work before deleting failed: %w", m.Name, err)
-		}
-		st, err := pollStatus(m)
-		if err != nil {
-			return fmt.Errorf("%s: started to fetch its work, but %w", m.Name, err)
-		}
-		var errs []error
-		drop := &Follower{Keep: keepSSH, Rm: rmSSH}
-		for _, r := range recs {
-			if slices.Contains(r.Abandoned, m.Name) {
-				errs = append(errs, drop.dropOld(m, r, st))
-			} else if r.Machine == m.Name && !r.Plain() {
-				errs = append(errs, sweepFetch(m, r))
+		// Always start and fetch first: the status cache may predate work
+		// the helper checkpointed while the laptop was closed.
+		if err := startAndFetch(ctx, m, recs); err != nil {
+			if noteOnce("sweep/"+m.Name, now) {
+				_ = send(fmt.Sprintf("%s was not deleted: sirb could not fetch its work (%s)", m.Name, firstLine(err)), "sirb tries again in a day; see: sirb cloud ls")
 			}
-		}
-		if err := errors.Join(errs...); err != nil {
-			return fmt.Errorf("%s: not deleted, its work could not be fetched: %w", m.Name, err)
-		}
-		if st, err = pollStatus(m); err != nil {
-			return fmt.Errorf("%s: not deleted: %w", m.Name, err)
-		}
-		if recs, err = List(); err != nil {
 			return err
-		}
-		if !fetched(m, st, recs, false) {
-			return fmt.Errorf("%s: not deleted, its work changed while it was fetched", m.Name)
 		}
 		return deleteCloudLocked(ctx, m, nil)
 	})
+}
+
+// startAndFetch starts stopped Machine m (caller holds cloud.lock), fetches
+// every Agent's results and keeps Abandoned copies aside, then checks on a
+// fresh status that the laptop holds every Checkpoint.
+func startAndFetch(ctx context.Context, m config.Machine, recs []Record) error {
+	m, err := startCloudLocked(ctx, m, nil)
+	if err != nil {
+		return fmt.Errorf("starting it to fetch its work failed: %w", err)
+	}
+	st, err := pollStatus(m)
+	if err != nil {
+		return fmt.Errorf("started to fetch its work, but %w", err)
+	}
+	var errs []error
+	drop := &Follower{Keep: keepSSH, Rm: rmSSH}
+	for _, r := range recs {
+		if slices.Contains(r.Abandoned, m.Name) {
+			errs = append(errs, drop.dropOld(m, r, st))
+		} else if r.Machine == m.Name && !r.Plain() {
+			errs = append(errs, sweepFetch(m, r))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	if st, err = pollStatus(m); err != nil {
+		return err
+	}
+	if recs, err = List(); err != nil {
+		return err
+	}
+	if !fetched(m, st, recs, false) {
+		return errors.New("its work changed while it was fetched")
+	}
+	return nil
 }
 
 // sweepIdle deletes Hetzner Machine m when it has been Idle past
@@ -547,7 +618,30 @@ func sweepIdle(ctx context.Context, g config.Global, m config.Machine, now time.
 	})
 }
 
-func orphansPath() string { return filepath.Join(config.Home(), "orphans.json") }
+func noticesPath() string { return filepath.Join(config.Home(), "notices.json") }
+
+// noteOnce reports whether the notice key may be sent now: at most once a
+// day, across restarts of the watcher (~/.sirb/notices.json). Callers hold
+// cloud.lock.
+func noteOnce(key string, now time.Time) bool {
+	noted := map[string]time.Time{}
+	if b, err := os.ReadFile(noticesPath()); err == nil {
+		json.Unmarshal(b, &noted)
+	}
+	if now.Sub(noted[key]) < noteEvery {
+		return false
+	}
+	noted[key] = now
+	for k, at := range noted {
+		if now.Sub(at) > 7*24*time.Hour {
+			delete(noted, k)
+		}
+	}
+	if b, err := json.Marshal(noted); err == nil {
+		writeAtomic(noticesPath(), b)
+	}
+	return true
+}
 
 // sweepOrphans announces, once a day each, instances labelled sirb that no
 // Machine in the config is. It lists under cloud.lock, so an instance being
@@ -563,10 +657,6 @@ func sweepOrphans(ctx context.Context, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		noted := map[string]time.Time{}
-		if b, err := os.ReadFile(orphansPath()); err == nil {
-			json.Unmarshal(b, &noted)
-		}
 		known := map[string]bool{}
 		for _, m := range g.Machines {
 			if m.Cloud != "" {
@@ -574,7 +664,6 @@ func sweepOrphans(ctx context.Context, now time.Time) error {
 			}
 		}
 		var errs []error
-		changed := false
 		for _, acct := range g.Clouds {
 			p, err := providerFor(acct)
 			if err != nil {
@@ -588,25 +677,12 @@ func sweepOrphans(ctx context.Context, now time.Time) error {
 			}
 			for _, in := range ins {
 				key := acct.Name + "/" + in.ID
-				if known[key] || in.State == cloud.Gone || now.Sub(noted[key]) < orphanNoteEvery {
+				if known[key] || in.State == cloud.Gone || !noteOnce("orphan/"+key, now) {
 					continue
 				}
-				_ = send(fmt.Sprintf("%s %s is labelled sirb but not in your config ($%.2f/h): sirb cloud ls", acct.Name, in.ID, in.PriceUSD), "")
-				noted[key], changed = now, true
+				_ = send(fmt.Sprintf("%s %s is labelled sirb but not in your config ($%.2f/h): sirb cloud ls", acct.Name, in.ID, in.PriceUSD),
+					"it may hold work sirb has not fetched")
 			}
-		}
-		for k, at := range noted {
-			if now.Sub(at) > 7*24*time.Hour {
-				delete(noted, k)
-				changed = true
-			}
-		}
-		if changed {
-			b, err := json.Marshal(noted)
-			if err == nil {
-				err = writeAtomic(orphansPath(), b)
-			}
-			errs = append(errs, err)
 		}
 		return errors.Join(errs...)
 	})

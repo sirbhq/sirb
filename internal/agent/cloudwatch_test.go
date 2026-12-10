@@ -243,9 +243,9 @@ func TestDeleteAfter24hOnlyWhenFetched(t *testing.T) {
 	cp := commitRef(t, e.root, "refs/sirb/checkpoints/a", "checkpoint")
 	r := stoppedFor(t, e, fp, now, 23*time.Hour, cp)
 	pollStatus = func(m config.Machine) (RemoteStatus, error) {
-		t.Errorf("polled %s", m.Name)
-		return RemoteStatus{}, errors.New("no")
+		return RemoteStatus{Agents: []RemoteAgent{{ID: r.ID(), State: Stopped, Checkpoint: cp}}}, nil
 	}
+	sweepFetch = func(config.Machine, Record) error { fp.event("fetch"); return nil }
 	if err := CloudSweep(now); err != nil {
 		t.Fatal(err)
 	}
@@ -255,8 +255,10 @@ func TestDeleteAfter24hOnlyWhenFetched(t *testing.T) {
 	if err := CloudSweep(now.Add(2 * time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(fp.deleted, []string{"101"}) || len(fp.started) != 0 {
-		t.Fatal("deleted", fp.deleted, "started", fp.started)
+	// Even with everything fetched by the cache's word, it is started and
+	// fetched first: the cache may be older than the Machine's last work.
+	if want := []string{"start 101", "fetch", "delete 101"}; !slices.Equal(fp.events, want) {
+		t.Fatalf("events %q, want %q", fp.events, want)
 	}
 	if inConfig(t, "aws-1") {
 		t.Fatal("still in config")
@@ -296,12 +298,23 @@ func TestDeleteStartsToFetch(t *testing.T) {
 		sh(t, e.root, "git", "update-ref", "refs/sirb/checkpoints/a", newer)
 		return nil
 	}
-	// A failed fetch never deletes.
+	sends := captureSends(t)
+	// A failed fetch never deletes, and the user hears of it once a day.
 	if err := CloudSweep(now); err == nil {
 		t.Fatal("no error")
 	}
 	if want := []string{"start 101", "fetch ws/a"}; !slices.Equal(fp.events, want) {
 		t.Fatalf("events %q, want %q", fp.events, want)
+	}
+	want := "aws-1 was not deleted: sirb could not fetch its work (fetch failed)|sirb tries again in a day; see: sirb cloud ls"
+	if !slices.Equal(*sends, []string{want}) {
+		t.Fatalf("sends %q", *sends)
+	}
+	fp.stopped["101"] = cloud.Stopped
+	cloud.Record("aws-1", cloud.Stopped, 0.04, now.Add(-25*time.Hour))
+	orphansListed = time.Time{}
+	if err := CloudSweep(now.Add(time.Hour)); err == nil || len(*sends) != 1 {
+		t.Fatalf("second failure: %v, sends %q", err, *sends)
 	}
 	// Its helper stops it again; 24 h later the sweep tries again.
 	fail, fp.events = nil, nil
@@ -315,6 +328,92 @@ func TestDeleteStartsToFetch(t *testing.T) {
 	}
 	if inConfig(t, "aws-1") || lastState(t, "aws-1") != cloud.Gone {
 		t.Fatal("not forgotten")
+	}
+}
+
+// The laptop was closed while the Agent worked: the helper checkpointed and
+// stopped with no poll between, so the cache lists the Checkpoint the laptop
+// already has. The sweep still starts and fetches, and the newer work is
+// local before Delete.
+func TestDeleteFetchesDespiteStaleCache(t *testing.T) {
+	e, fp, _, _ := cloudWatchEnv(t)
+	now := time.Now()
+	old := commitRef(t, e.root, "refs/sirb/checkpoints/a", "old checkpoint")
+	newer := commitRef(t, e.root, "refs/sirb/newer", "newer checkpoint")
+	r := stoppedFor(t, e, fp, now, 25*time.Hour, old) // cache == local: looks fetched
+	pollStatus = func(config.Machine) (RemoteStatus, error) {
+		return RemoteStatus{Agents: []RemoteAgent{{ID: r.ID(), State: Stopped, Checkpoint: newer}}}, nil
+	}
+	sweepFetch = func(config.Machine, Record) error {
+		fp.event("fetch")
+		sh(t, e.root, "git", "update-ref", "refs/sirb/checkpoints/a", newer)
+		return nil
+	}
+	if err := CloudSweep(now); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"start 101", "fetch", "delete 101"}; !slices.Equal(fp.events, want) {
+		t.Fatalf("events %q, want %q", fp.events, want)
+	}
+	if got := sh(t, e.root, "git", "rev-parse", "refs/sirb/checkpoints/a"); got != newer {
+		t.Fatalf("local checkpoint %s, want the newer %s", got, newer)
+	}
+}
+
+// A single gone from the provider is not proof: gone then running keeps
+// the Machine; gone twice a minute apart but still listed keeps it; gone
+// twice and absent from List forgets it.
+func TestGoneNeedsConfirmation(t *testing.T) {
+	e, fp, _, _ := cloudWatchEnv(t)
+	r := saveRemote(t, e, "a", "aws-1", Stopped)
+	f := &Follower{Poll: func(config.Machine) (RemoteStatus, error) { return RemoteStatus{}, errors.New("down") }}
+	t0 := time.Now()
+	at := func(s int) {
+		t.Helper()
+		f.Follow(e.tm, t0.Add(time.Duration(s)*time.Second))
+	}
+	fp.stopped["101"] = cloud.Gone
+	at(0)
+	if !inConfig(t, "aws-1") {
+		t.Fatal("forgotten on one gone")
+	}
+	delete(fp.stopped, "101") // running again: the first gone is forgotten
+	at(61)
+	fp.stopped["101"] = cloud.Gone
+	at(122)
+	if !inConfig(t, "aws-1") {
+		t.Fatal("forgotten: gone, running, gone")
+	}
+	fp.listed = []cloud.Instance{{ID: "101"}}
+	at(183)
+	if !inConfig(t, "aws-1") {
+		t.Fatal("forgotten while still listed")
+	}
+	fp.listed = nil
+	at(244)
+	if inConfig(t, "aws-1") || lastState(t, "aws-1") != cloud.Gone {
+		t.Fatal("not forgotten after gone twice and absent from List")
+	}
+	if got := reload(t, r); got.State != Stopped || got.Machine != "aws-1" {
+		t.Fatalf("record %+v", got)
+	}
+}
+
+// A forgotten Machine's name is not reused while an Agent record names it:
+// otherwise its Agents would resume on the new Machine instead of
+// restarting from their Checkpoint.
+func TestNameNotReused(t *testing.T) {
+	fp := newFakeProvider()
+	cloudEnv(t, fp)
+	if err := Save(Record{Workspace: "ws", Name: "a", CLI: "claude", Machine: "hetzner-1", State: Stopped}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := CreateCloud(context.Background(), hetznerAcct, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Name != "hetzner-2" {
+		t.Fatal(m.Name)
 	}
 }
 
@@ -351,7 +450,12 @@ func TestGoneMachineRestartsFromCheckpoint(t *testing.T) {
 		return RemoteStatus{}, errors.New("down")
 	}
 	f := &Follower{Poll: func(config.Machine) (RemoteStatus, error) { return RemoteStatus{}, errors.New("no route to host") }}
-	f.Follow(e.tm, time.Now())
+	t0 := time.Now()
+	f.Follow(e.tm, t0)
+	if !inConfig(t, "aws-1") {
+		t.Fatal("forgotten on one gone")
+	}
+	f.Follow(e.tm, t0.Add(61*time.Second)) // gone again, and not in List
 	if inConfig(t, "aws-1") {
 		t.Fatal("gone Machine still in config")
 	}
@@ -413,7 +517,7 @@ func TestOwnedMachineNeverDeleted(t *testing.T) {
 	if len(fp.deleted) != 0 || !inConfig(t, "homebox") {
 		t.Fatal("deleted", fp.deleted)
 	}
-	want := "aws i-0abc is labelled sirb but not in your config ($0.04/h): sirb cloud ls|"
+	want := "aws i-0abc is labelled sirb but not in your config ($0.04/h): sirb cloud ls|it may hold work sirb has not fetched"
 	if !slices.Equal(*sends, []string{want}) {
 		t.Fatalf("sends %q", *sends)
 	}
