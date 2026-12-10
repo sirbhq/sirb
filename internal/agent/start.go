@@ -43,6 +43,9 @@ type StartOpts struct {
 	// priceUSD an hour. Nil means no one can be asked (no terminal, --json):
 	// a Cloud Machine is then created only within the daily limit.
 	Consent func(acct config.Cloud, priceUSD float64) bool
+	// Ctx cancels starting or creating a Cloud Machine (Ctrl-C); a
+	// half-made one is deleted. Nil: never cancelled.
+	Ctx context.Context
 }
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
@@ -209,6 +212,10 @@ func start(o StartOpts) (rec Record, err error) {
 		return Record{}, err
 	}
 	shell := o.CLI == Shell
+	ctx := o.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if o.On == "" && !o.Force {
 		o.On = config.Laptop
 		g, err := config.LoadGlobal()
@@ -227,7 +234,7 @@ func start(o StartOpts) (rec Record, err error) {
 			if p.Note != "" {
 				note(p.Note)
 			}
-			if o.On, err = settle(context.Background(), o, g, p, note); err != nil {
+			if o.On, err = settle(ctx, o, g, p, note); err != nil {
 				return Record{}, err
 			}
 		}
@@ -239,7 +246,7 @@ func start(o StartOpts) (rec Record, err error) {
 		}
 		if _, isMachine := config.FindMachine(g, o.On); !isMachine {
 			if _, isCloud := config.FindCloud(g, o.On); isCloud {
-				if o.On, err = onAccount(context.Background(), o, g, o.On, note); err != nil {
+				if o.On, err = onAccount(ctx, o, g, o.On, note); err != nil {
 					return Record{}, err
 				}
 			}

@@ -52,7 +52,7 @@ func cloudGet(ctx context.Context, g config.Global, m config.Machine) (cloud.Ins
 	if !ok {
 		return cloud.Instance{}, fmt.Errorf("%s: no cloud account named %q; see: sirb cloud ls", m.Name, m.Cloud)
 	}
-	p, err := providerFor(acct)
+	p, err := providerFor(machineAcct(acct, m))
 	if err != nil {
 		return cloud.Instance{}, err
 	}
@@ -143,7 +143,7 @@ func goneConfirmed(ctx context.Context, g config.Global, m config.Machine, s clo
 	if !ok {
 		return false
 	}
-	p, err := providerFor(acct)
+	p, err := providerFor(machineAcct(acct, m))
 	if err != nil {
 		return false
 	}
@@ -245,6 +245,9 @@ func (f *Follower) cloudCheck(m config.Machine, now time.Time, busy bool) (handl
 		f.asked[m.Name] = now
 		s, err := f.Ask(m)
 		if err != nil {
+			if loginErr(err) {
+				_ = withCloudLock(func() error { noteProvider(m.Cloud, err, now); return nil })
+			}
 			return false, fmt.Errorf("%s: asking its provider: %w", m.Name, err)
 		}
 		g, err := config.LoadGlobal()
@@ -405,7 +408,7 @@ func deleteCloudLocked(ctx context.Context, m config.Machine, note func(string))
 	if !ok {
 		return fmt.Errorf("%s: no cloud account named %q; see: sirb cloud ls", cur.Name, cur.Cloud)
 	}
-	p, err := providerFor(acct)
+	p, err := providerFor(machineAcct(acct, cur))
 	if err != nil {
 		return err
 	}
@@ -464,8 +467,8 @@ func CloudSweep(now time.Time) error {
 	return errors.Join(errs...)
 }
 
-// fetched reports whether the laptop holds the latest known Checkpoint and
-// saved conversation of every Agent st lists on m. With strict, an Agent on
+// fetched reports whether the laptop holds the latest known Result Branch
+// head, Checkpoint and saved conversation of every Agent st lists on m. With strict, an Agent on
 // m that st does not list counts as not fetched (st is an old cache that
 // may predate it). An Abandoned copy on m is never fetched here (the
 // Follower keeps it aside when m answers). Plain tabs have nothing to lose.
@@ -491,9 +494,10 @@ func fetched(m config.Machine, st RemoteStatus, recs []Record, strict bool) bool
 			}
 			continue
 		}
-		cpRef, ssRef := "refs/sirb/checkpoints/"+r.Name, "refs/sirb/sessions/"+r.Name
-		local, err := gitx.Refs(r.Root, cpRef, ssRef)
-		if err != nil || a.Checkpoint == "" || local[cpRef] != a.Checkpoint || local[ssRef] != a.Session {
+		// The Result Branch too: commits made after the last Checkpoint.
+		brRef, cpRef, ssRef := "refs/heads/sirb/"+r.Name, "refs/sirb/checkpoints/"+r.Name, "refs/sirb/sessions/"+r.Name
+		local, err := gitx.Refs(r.Root, brRef, cpRef, ssRef)
+		if err != nil || a.Checkpoint == "" || local[cpRef] != a.Checkpoint || local[ssRef] != a.Session || local[brRef] != a.Head {
 			return false
 		}
 	}
@@ -529,6 +533,9 @@ func sweepStopped(ctx context.Context, g config.Global, m config.Machine, now ti
 		}
 		in, err := cloudGet(ctx, g, m)
 		if err != nil {
+			if loginErr(err) {
+				noteProvider(m.Cloud, err, now)
+			}
 			return fmt.Errorf("%s: %w", m.Name, err)
 		}
 		switch {
@@ -708,6 +715,26 @@ func sweepIdle(ctx context.Context, g config.Global, m config.Machine, now time.
 	})
 }
 
+// loginErr reports whether err is a provider refusing sirb's login: the
+// user must log in again (the adapters' own messages).
+func loginErr(err error) bool {
+	for _, s := range []string{"aws login expired", "gcloud is not logged in", "Hetzner token was refused", "no Hetzner token saved"} {
+		if strings.Contains(err.Error(), s) {
+			return true
+		}
+	}
+	return false
+}
+
+// noteProvider tells the user, once a day per account, that the watcher
+// cannot reach a cloud account: idle Machines are then not checked or
+// deleted. Caller holds cloud.lock.
+func noteProvider(acct string, err error, now time.Time) {
+	if noteOnce("provider/"+acct, now) {
+		_ = send(fmt.Sprintf("cloud %s: %s", acct, firstLine(err)), "sirb cannot watch its Cloud Machines there until this is fixed")
+	}
+}
+
 func noticesPath() string { return filepath.Join(config.Home(), "notices.json") }
 
 // noteOnce reports whether the notice key may be sent now: at most once a
@@ -762,6 +789,7 @@ func sweepOrphans(ctx context.Context, now time.Time) error {
 			}
 			ins, err := p.List(ctx)
 			if err != nil {
+				noteProvider(acct.Name, err, now)
 				errs = append(errs, fmt.Errorf("cloud %s: listing instances: %s", acct.Name, firstLine(err)))
 				continue
 			}

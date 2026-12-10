@@ -162,7 +162,9 @@ func init() {
 				if m.Cloud == "" {
 					return fmt.Errorf("%s is an Owned Machine; sirb does not start it", m.Name)
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+				sig, stop := interrupted()
+				defer stop()
+				ctx, cancel := context.WithTimeout(sig, 20*time.Minute)
 				defer cancel()
 				if _, err := agent.StartCloud(ctx, m, func(s string) { fmt.Fprintln(cmd.ErrOrStderr(), s) }); err != nil {
 					return err
@@ -339,7 +341,9 @@ func rmCloud(cmd *cobra.Command, m config.Machine) error {
 	if !yes && !prompt && ttyIn(cmd) == nil {
 		return fmt.Errorf("deleting %s and its server needs --yes when there is no terminal to ask", m.Name)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	sig, stop := interrupted()
+	defer stop()
+	ctx, cancel := context.WithTimeout(sig, 30*time.Minute)
 	defer cancel()
 	note := func(s string) { fmt.Fprintln(cmd.ErrOrStderr(), s) }
 	if !yes {

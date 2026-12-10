@@ -122,7 +122,7 @@ func cloudStopped(g config.Global, m config.Machine) bool {
 	if !ok {
 		return false
 	}
-	p, err := providerFor(acct)
+	p, err := providerFor(machineAcct(acct, m))
 	if err != nil {
 		return false
 	}

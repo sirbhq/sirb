@@ -2,10 +2,13 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/sirbhq/sirb/internal/agent"
 	"github.com/sirbhq/sirb/internal/config"
@@ -62,12 +65,25 @@ func startAgent(cmd *cobra.Command, dir, cli, task string) (agent.Record, error)
 		return agent.Record{}, err
 	}
 	notes := []string{}
+	// Ctrl-C, a closed terminal or a kill cancels a Cloud Machine being
+	// created or started, and the half-made one is deleted, not left billing.
+	ctx, stop := interrupted()
+	defer stop()
 	var consent func(config.Cloud, float64) bool
 	if !asJSON && stdinTerminal(cmd) {
-		consent = func(acct config.Cloud, price float64) bool { return askCreate(cmd, acct, price) }
+		consent = func(acct config.Cloud, price float64) bool {
+			yes := make(chan bool, 1)
+			go func() { yes <- askCreate(cmd, acct, price) }()
+			select {
+			case y := <-yes:
+				return y
+			case <-ctx.Done(): // Ctrl-C at the question is a no
+				return false
+			}
+		}
 	}
 	rec, err := agent.Start(agent.StartOpts{
-		Dir: dir, CLI: cli, Task: task, Name: name, Force: force, On: on, Tmux: tm, SirbPath: sirb, Consent: consent,
+		Dir: dir, CLI: cli, Task: task, Name: name, Force: force, On: on, Tmux: tm, SirbPath: sirb, Consent: consent, Ctx: ctx,
 		Note: func(s string) {
 			notes = append(notes, s)
 			if !asJSON {
@@ -80,6 +96,12 @@ func startAgent(cmd *cobra.Command, dir, cli, task string) (agent.Record, error)
 	}
 	human := fmt.Sprintf("%s started on %s · branch %s · attach: sirb attach %s", rec.Name, rec.Machine, rec.Branch, rec.Name)
 	return rec, Print(cmd, human, map[string]any{"agent": rec, "notes": notes})
+}
+
+// interrupted is a context cancelled by SIGINT, SIGHUP or SIGTERM, which
+// then no longer kill sirb: what it was creating gets cleaned up first.
+func interrupted() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
 }
 
 // stdinTerminal reports whether someone can answer a question on stdin.

@@ -37,7 +37,7 @@ func TestFetchThenDeleteCloud(t *testing.T) {
 	newer := commitRef(t, e.root, "refs/sirb/newer", "newer checkpoint")
 	r := stoppedFor(t, e, fp, time.Now(), time.Hour, newer)
 	pollStatus = func(config.Machine) (RemoteStatus, error) {
-		return RemoteStatus{Agents: []RemoteAgent{{ID: r.ID(), State: Stopped, Checkpoint: newer}}}, nil
+		return RemoteStatus{Agents: []RemoteAgent{{ID: r.ID(), State: Stopped, Checkpoint: newer, Head: branchHead(t, e)}}}, nil
 	}
 	fail := errors.New("fetch failed")
 	sweepFetch = func(config.Machine, Record) error {

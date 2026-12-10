@@ -235,6 +235,12 @@ func stoppedFor(t *testing.T, e *env, fp *fakeProvider, now time.Time, d time.Du
 	return r
 }
 
+// branchHead is the laptop's refs/heads/sirb/a (the Machine reports the same).
+func branchHead(t *testing.T, e *env) string {
+	t.Helper()
+	return sh(t, e.root, "git", "rev-parse", "refs/heads/sirb/a")
+}
+
 // A stopped AWS/GCP Machine is deleted after delete_after_hours, and only
 // when the laptop has its work; the Result Branch and Checkpoint stay.
 func TestDeleteAfter24hOnlyWhenFetched(t *testing.T) {
@@ -243,7 +249,7 @@ func TestDeleteAfter24hOnlyWhenFetched(t *testing.T) {
 	cp := commitRef(t, e.root, "refs/sirb/checkpoints/a", "checkpoint")
 	r := stoppedFor(t, e, fp, now, 23*time.Hour, cp)
 	pollStatus = func(m config.Machine) (RemoteStatus, error) {
-		return RemoteStatus{Agents: []RemoteAgent{{ID: r.ID(), State: Stopped, Checkpoint: cp}}}, nil
+		return RemoteStatus{Agents: []RemoteAgent{{ID: r.ID(), State: Stopped, Checkpoint: cp, Head: branchHead(t, e)}}}, nil
 	}
 	sweepFetch = func(config.Machine, Record) error { fp.event("fetch"); return nil }
 	if err := CloudSweep(now); err != nil {
@@ -286,7 +292,7 @@ func TestDeleteStartsToFetch(t *testing.T) {
 	newer := commitRef(t, e.root, "refs/sirb/newer", "newer checkpoint")
 	r := stoppedFor(t, e, fp, now, 25*time.Hour, newer)
 	status := func(config.Machine) (RemoteStatus, error) {
-		return RemoteStatus{Agents: []RemoteAgent{{ID: r.ID(), State: Stopped, Checkpoint: newer}}}, nil
+		return RemoteStatus{Agents: []RemoteAgent{{ID: r.ID(), State: Stopped, Checkpoint: newer, Head: branchHead(t, e)}}}, nil
 	}
 	pollStatus = status
 	fail := errors.New("fetch failed")
@@ -342,7 +348,7 @@ func TestDeleteFetchesDespiteStaleCache(t *testing.T) {
 	newer := commitRef(t, e.root, "refs/sirb/newer", "newer checkpoint")
 	r := stoppedFor(t, e, fp, now, 25*time.Hour, old) // cache == local: looks fetched
 	pollStatus = func(config.Machine) (RemoteStatus, error) {
-		return RemoteStatus{Agents: []RemoteAgent{{ID: r.ID(), State: Stopped, Checkpoint: newer}}}, nil
+		return RemoteStatus{Agents: []RemoteAgent{{ID: r.ID(), State: Stopped, Checkpoint: newer, Head: branchHead(t, e)}}}, nil
 	}
 	sweepFetch = func(config.Machine, Record) error {
 		fp.event("fetch")
@@ -638,8 +644,17 @@ func TestHetznerIdleSweep(t *testing.T) {
 	if len(fp.deleted) != 0 {
 		t.Fatal("deleted with unfetched work", fp.deleted)
 	}
+	// The Checkpoint is here, but not the Result Branch's newer head.
 	st.Agents[0].Checkpoint = local
+	st.Agents[0].Head = remoteCP
 	writeCache("hetzner-1", machineCache{st, now})
+	if err := CloudSweep(now); err != nil {
+		t.Fatal(err)
+	}
+	if len(fp.deleted) != 0 {
+		t.Fatal("deleted with an unfetched branch head", fp.deleted)
+	}
+	sh(t, e.root, "git", "update-ref", "refs/heads/sirb/a", remoteCP)
 	if err := CloudSweep(now); err != nil {
 		t.Fatal(err)
 	}
@@ -648,5 +663,34 @@ func TestHetznerIdleSweep(t *testing.T) {
 	}
 	if got := reload(t, r); got.State != Stopped {
 		t.Fatal(got.State)
+	}
+}
+
+// An expired provider login, or a List that fails, reaches the user once a
+// day per account, with the adapter's own line.
+func TestProviderLoginNoticed(t *testing.T) {
+	e, fp, _, _ := cloudWatchEnv(t)
+	sends := captureSends(t)
+	saveRemote(t, e, "a", "aws-1", Working)
+	f := &Follower{
+		Poll: func(config.Machine) (RemoteStatus, error) { return RemoteStatus{}, errors.New("down") },
+		Ask: func(config.Machine) (cloud.State, error) {
+			return "", errors.New("aws login expired for profile p: run aws sso login --profile p")
+		},
+	}
+	t0 := time.Now()
+	f.Follow(e.tm, t0)
+	f.Follow(e.tm, t0.Add(61*time.Second))
+	notices := func() []string { // the Agent's own lost notice aside
+		return slices.DeleteFunc(slices.Clone(*sends), func(s string) bool { return !strings.HasPrefix(s, "cloud ") })
+	}
+	want := "cloud aws: aws login expired for profile p: run aws sso login --profile p|sirb cannot watch its Cloud Machines there until this is fixed"
+	if !slices.Equal(notices(), []string{want}) {
+		t.Fatalf("sends %q", *sends)
+	}
+	fp.listErr = errors.New("the Hetzner token was refused; check it")
+	CloudSweep(t0)
+	if n := notices(); len(n) != 2 || !strings.HasPrefix(n[1], "cloud hetzner: the Hetzner token was refused") {
+		t.Fatalf("sends %q", *sends)
 	}
 }

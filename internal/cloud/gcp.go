@@ -47,7 +47,11 @@ func (g *gcp) Price(context.Context) (float64, error) { return gcpPrice(g.typ), 
 
 // run calls the gcloud CLI and decodes its JSON output into out (nil to ignore it).
 func (g *gcp) run(ctx context.Context, out any, args ...string) error {
-	args = append(args, "--project", g.project, "--zone", g.zone, "--format", "json", "--quiet")
+	zone := "--zone"
+	if args[2] == "list" {
+		zone = "--zones" // instances list takes --zones
+	}
+	args = append(args, "--project", g.project, zone, g.zone, "--format", "json", "--quiet")
 	b, err := g.output(ctx, args...)
 	if err == nil && out != nil && len(b) > 0 {
 		return json.Unmarshal(b, out)
@@ -87,10 +91,7 @@ func (g *gcp) output(ctx context.Context, args ...string) ([]byte, error) {
 	if line == "" {
 		line = err.Error()
 	}
-	if strings.Contains(msg, "was not found") || strings.Contains(msg, "notFound") {
-		return nil, fmt.Errorf("%w: %s", errGCPNotFound, line)
-	}
-	return nil, fmt.Errorf("gcloud: %s", line)
+	return nil, gcpError{line: line, msg: msg}
 }
 
 type gcpInstance struct {
@@ -118,14 +119,23 @@ func (i gcpInstance) instance() Instance {
 	return in
 }
 
-var errGCPNotFound = errors.New("gcloud: resource not found")
+// gcpError is a failed gcloud call: its first stderr line, and all of it.
+type gcpError struct{ line, msg string }
 
-func gcpGone(err error) bool { return errors.Is(err, errGCPNotFound) }
+func (e gcpError) Error() string { return "gcloud: " + e.line }
+
+// gcpGone reports whether err says the resource ("instances/<name>") does
+// not exist. A wrong project or zone is not found too, but is an error, not
+// gone.
+func gcpGone(err error, resource string) bool {
+	var e gcpError
+	return errors.As(err, &e) && strings.Contains(e.msg, "/"+resource+"' was not found")
+}
 
 func (g *gcp) Get(ctx context.Context, id string) (Instance, error) {
 	var i gcpInstance
 	if err := g.run(ctx, &i, "compute", "instances", "describe", id); err != nil {
-		if gcpGone(err) {
+		if gcpGone(err, "instances/"+id) {
 			return Instance{ID: id, State: Gone}, nil
 		}
 		return Instance{}, err
@@ -150,7 +160,7 @@ func (g *gcp) Start(ctx context.Context, id string) error {
 }
 
 func (g *gcp) Delete(ctx context.Context, id string) error {
-	if err := g.run(ctx, nil, "compute", "instances", "delete", id); err != nil && !gcpGone(err) {
+	if err := g.run(ctx, nil, "compute", "instances", "delete", id); err != nil && !gcpGone(err, "instances/"+id) {
 		return err
 	}
 	return nil

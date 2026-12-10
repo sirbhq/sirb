@@ -54,13 +54,19 @@ func TestGCPStateMapping(t *testing.T) {
 			t.Errorf("%s: got %+v, %v; want %s", st, in, err, want)
 		}
 	}
-	fakeCLI(t, "SIRB_GCLOUD", fakeRule{Match: "describe", Stderr: "ERROR: (gcloud.compute.instances.describe) Could not fetch resource:\n - The resource 'x' was not found\n", Exit: 1})
+	fakeCLI(t, "SIRB_GCLOUD", fakeRule{Match: "describe", Stderr: "ERROR: (gcloud.compute.instances.describe) Could not fetch resource:\n - The resource 'projects/proj/zones/us-central1-a/instances/sirb-a' was not found\n", Exit: 1})
 	p, _ := For(gcpCloud())
 	in, err := p.Get(context.Background(), "sirb-a")
 	if err != nil || in.State != Gone {
 		t.Errorf("not found: %+v, %v", in, err)
 	}
-	fakeCLI(t, "SIRB_GCLOUD", fakeRule{Match: "delete", Stderr: "The resource 'x' was not found", Exit: 1})
+	// A wrong project or zone is an error, not gone.
+	fakeCLI(t, "SIRB_GCLOUD", fakeRule{Match: "describe", Stderr: "ERROR: (gcloud.compute.instances.describe) Could not fetch resource:\n - The resource 'projects/nope' was not found\n", Exit: 1})
+	p, _ = For(gcpCloud())
+	if in, err := p.Get(context.Background(), "sirb-a"); err == nil || in.State == Gone {
+		t.Errorf("wrong project read as gone: %+v, %v", in, err)
+	}
+	fakeCLI(t, "SIRB_GCLOUD", fakeRule{Match: "delete", Stderr: "The resource 'projects/proj/zones/us-central1-a/instances/sirb-a' was not found", Exit: 1})
 	p, _ = For(gcpCloud())
 	if err := p.Delete(context.Background(), "sirb-a"); err != nil {
 		t.Errorf("delete gone: %v", err)
@@ -74,7 +80,7 @@ func TestGCPList(t *testing.T) {
 	if err != nil || len(l) != 1 || l[0].Label != "sirb-a" || l[0].PriceUSD != 0.0335 {
 		t.Fatalf("list = %+v, %v", l, err)
 	}
-	if !strings.Contains(readLog(t, log), "--filter labels.sirb:*") {
+	if l := readLog(t, log); !strings.Contains(l, "--filter labels.sirb:*") || !strings.Contains(l, "--zones us-central1-a") || strings.Contains(l, "--zone ") {
 		t.Errorf("log: %s", readLog(t, log))
 	}
 }

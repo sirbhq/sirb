@@ -23,6 +23,9 @@ type Machine struct {
 	Cloud    string  `toml:"cloud,omitempty" json:"cloud,omitempty"`
 	Instance string  `toml:"instance,omitempty" json:"instance,omitempty"`
 	PriceUSD float64 `toml:"price_usd,omitempty" json:"price_usd,omitempty"`
+	// Region is where it was created: the AWS region or Hetzner location,
+	// the GCP zone. Empty: its account's.
+	Region string `toml:"region,omitempty" json:"region,omitempty"`
 }
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
@@ -65,6 +68,9 @@ func AddMachine(m Machine) error {
 	}
 	if m.PriceUSD != 0 {
 		text += "price_usd = " + strconv.FormatFloat(m.PriceUSD, 'g', -1, 64) + "\n"
+	}
+	if m.Region != "" {
+		text += "region = " + strconv.Quote(m.Region) + "\n"
 	}
 	return writeGlobalText(text)
 }

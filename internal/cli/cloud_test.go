@@ -143,7 +143,7 @@ func TestCloudAddAWSDefaultsRegion(t *testing.T) {
 func TestCloudAddGCPWarnsFirewall(t *testing.T) {
 	cloudEnv(t)
 	fakeCLI(t, "SIRB_GCLOUD",
-		[3]string{"firewall-rules", "", "ERROR: The resource 'default-allow-ssh' was not found"},
+		[3]string{"firewall-rules", "", "ERROR: The resource 'projects/proj/global/firewalls/default-allow-ssh' was not found"},
 		[3]string{"auth list", "me@x.com\n", ""},
 		[3]string{"config get project", "proj\n", ""},
 		[3]string{"config get compute/zone", "us-central1-a\n", ""})

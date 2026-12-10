@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -33,6 +34,9 @@ type fakeProvider struct {
 	started []string
 	listed  []cloud.Instance // what List returns
 	events  []string         // "start <id>", "delete <id>" and what tests add, in order
+	// createErr: Create registers the instance (listed), then fails (a timeout).
+	createErr error
+	listErr   error // List fails with this
 }
 
 // event appends to f.events.
@@ -54,6 +58,10 @@ func (f *fakeProvider) Create(ctx context.Context, r cloud.CreateReq) (cloud.Ins
 	in := cloud.Instance{ID: fmt.Sprint(100 + f.n), Name: r.Name, State: cloud.Starting, PriceUSD: 0.0083, Label: r.Name}
 	f.insts[in.ID] = in
 	f.created = append(f.created, r)
+	if f.createErr != nil {
+		f.listed = append(f.listed, in)
+		return cloud.Instance{}, f.createErr
+	}
 	return in, nil
 }
 
@@ -101,7 +109,7 @@ func (f *fakeProvider) Delete(ctx context.Context, id string) error {
 func (f *fakeProvider) List(ctx context.Context) ([]cloud.Instance, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.listed, nil
+	return f.listed, f.listErr
 }
 func (f *fakeProvider) Price(ctx context.Context) (float64, error) { return 0.0083, nil }
 func (f *fakeProvider) Stops() bool                                { return false }
@@ -304,5 +312,138 @@ func TestCreateFailsWhenArmFails(t *testing.T) {
 	_, err := CreateCloud(context.Background(), hetznerAcct, func(string) {})
 	if err == nil || !strings.HasSuffix(err.Error(), "the server was deleted") || len(fp.deleted) != 1 {
 		t.Fatal(err, fp.deleted)
+	}
+}
+
+// A Create that fails after the provider accepted it (a timeout) leaves no
+// instance: any labelled with the new name is deleted.
+func TestCreateErrorDeletesAcceptedInstance(t *testing.T) {
+	fp := newFakeProvider()
+	fp.createErr = fmt.Errorf("gcloud timed out after 1m0s")
+	cloudEnv(t, fp)
+	fp.listed = []cloud.Instance{{ID: "7", Label: "hetzner-9"}} // someone else's: kept
+	_, err := CreateCloud(context.Background(), hetznerAcct, func(string) {})
+	if err == nil || err.Error() != "creating hetzner-1 failed (gcloud timed out after 1m0s); the server was deleted" {
+		t.Fatal(err)
+	}
+	if !slices.Equal(fp.deleted, []string{"101"}) {
+		t.Fatal("deleted", fp.deleted)
+	}
+	if l := ledger(t); len(l) != 1 || !strings.Contains(l[0], `"machine":"hetzner-1","state":"gone"`) {
+		t.Fatalf("ledger %q", l)
+	}
+	g, _ := config.LoadGlobal()
+	if len(g.Machines) != 0 {
+		t.Fatalf("config %+v", g.Machines)
+	}
+}
+
+// Interrupted after setup (Ctrl-C while arming): not added, deleted.
+func TestCreateCancelledLateNotKept(t *testing.T) {
+	fp := newFakeProvider()
+	cloudEnv(t, fp)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, err := CreateCloud(ctx, hetznerAcct, func(s string) {
+		if s == "arming idle stop…" {
+			cancel()
+		}
+	})
+	if err == nil || !strings.HasSuffix(err.Error(), "the server was deleted") || len(fp.deleted) != 1 {
+		t.Fatal(err, fp.deleted)
+	}
+	if g, _ := config.LoadGlobal(); len(g.Machines) != 0 {
+		t.Fatalf("config %+v", g.Machines)
+	}
+}
+
+// sirb new's context reaches the create, by --on <account> and by
+// Placement: Ctrl-C deletes the half-made Machine.
+func TestStartCtxCancelsCreate(t *testing.T) {
+	for _, on := range []string{"hetzner", ""} {
+		t.Run("on="+on, func(t *testing.T) { startCtxCancelsCreate(t, on) })
+	}
+}
+
+func startCtxCancelsCreate(t *testing.T, on string) {
+	fp := newFakeProvider()
+	if on == "" {
+		busyCloudEnv(t, fp, "") // Placement's step 4
+	} else {
+		cloudEnv(t, fp)
+		if err := config.AddCloud(hetznerAcct); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := t.TempDir()
+	for _, c := range [][]string{{"git", "init", "-q", "-b", "main"}, {"git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"}} {
+		cmd := exec.Command(c[0], c[1:]...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, err := Start(StartOpts{Dir: dir, CLI: "claude", Task: "x", On: on, Ctx: ctx,
+		Consent: func(config.Cloud, float64) bool { return true },
+		Note: func(s string) {
+			if s == "arming idle stop…" {
+				cancel()
+			}
+		}})
+	if err == nil || !strings.HasSuffix(err.Error(), "the server was deleted") || len(fp.deleted) != 1 {
+		t.Fatal(err, fp.deleted)
+	}
+}
+
+// The Machine waits for cloud-init; exit 2 (degraded) is fine, a failure
+// deletes the half-made Machine.
+func TestCreateWaitsForCloudInit(t *testing.T) {
+	fp := newFakeProvider()
+	cloudEnv(t, fp)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ci := filepath.Join(bin, "cloud-init")
+	os.WriteFile(ci, []byte("#!/bin/sh\n[ \"$*\" = \"status --wait\" ] || exit 9\nexit 2\n"), 0o755)
+	if _, err := CreateCloud(context.Background(), hetznerAcct, func(string) {}); err != nil {
+		t.Fatal("degraded cloud-init failed the create:", err)
+	}
+	os.WriteFile(ci, []byte("#!/bin/sh\nexit 1\n"), 0o755)
+	_, err := CreateCloud(context.Background(), hetznerAcct, func(string) {})
+	if err == nil || !strings.Contains(err.Error(), "cloud-init did not finish") || !strings.HasSuffix(err.Error(), "the server was deleted") {
+		t.Fatal(err)
+	}
+	if !slices.Equal(fp.deleted, []string{"102"}) {
+		t.Fatal("deleted", fp.deleted)
+	}
+}
+
+// A Machine keeps the region it was created in: editing the account later
+// does not make it read as gone.
+func TestMachineKeepsRegion(t *testing.T) {
+	fp := newFakeProvider()
+	cloudEnv(t, fp)
+	var seen []config.Cloud
+	providerFor = func(c config.Cloud) (cloud.Provider, error) { seen = append(seen, c); return fp, nil }
+	acct := config.Cloud{Name: "gcp", Provider: "gcp", Project: "p", Zone: "us-central1-a"}
+	if err := config.AddCloud(acct); err != nil {
+		t.Fatal(err)
+	}
+	m, err := CreateCloud(context.Background(), acct, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, _ := config.LoadGlobal()
+	if got, _ := config.FindMachine(g, m.Name); got.Region != "us-central1-a" {
+		t.Fatalf("machine %+v", got)
+	}
+	g.Clouds[0].Zone = "europe-west1-b" // the user edits the account
+	seen = nil
+	if _, err := cloudGet(context.Background(), g, m); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 1 || seen[0].Zone != "us-central1-a" {
+		t.Fatalf("provider built for %+v", seen)
 	}
 }

@@ -64,6 +64,6 @@ func CheckGCP(ctx context.Context, c config.Cloud) (GCPInfo, error) {
 		return info, errors.New("no GCP project: pass --project or run gcloud config set project ID")
 	}
 	_, err = g.output(ctx, "compute", "firewall-rules", "describe", "default-allow-ssh", "--project", info.Project, "--format", "json", "--quiet")
-	info.NoSSHRule = gcpGone(err)
+	info.NoSSHRule = gcpGone(err, "firewalls/default-allow-ssh")
 	return info, nil
 }

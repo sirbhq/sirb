@@ -40,6 +40,9 @@ var (
 	cloudRunWait = 10 * time.Minute
 	// cloudToken reads a cloud account's token from the keychain.
 	cloudToken = cloud.Token
+	// cloudInitWait is how long a new instance's cloud-init gets to finish
+	// before sirb sets it up.
+	cloudInitWait = 5 * time.Minute
 )
 
 // withCloudLock runs fn while holding an exclusive flock on
@@ -127,7 +130,7 @@ func createCloudLocked(ctx context.Context, acct config.Cloud, note func(string)
 	note(fmt.Sprintf("creating %s (%s)…", name, describe(acct, price)))
 	in, err := p.Create(ctx, cloud.CreateReq{Name: name, UserData: cloud.UserData(hostPriv, hostPub, user), PubKey: clientPub})
 	if err != nil {
-		return config.Machine{}, fmt.Errorf("creating %s failed (%s)", name, firstLine(err))
+		return config.Machine{}, reapFailedCreate(p, name, price, err)
 	}
 	// Billing starts at Create, not when the Machine is set up: count the
 	// provisioning minutes too.
@@ -145,6 +148,57 @@ func createCloudLocked(ctx context.Context, acct config.Cloud, note func(string)
 		return config.Machine{}, cleanupCloud(p, name, in.ID, err, func() { record(cloud.Gone) })
 	}
 	return m, nil
+}
+
+// reapFailedCreate deletes any instance labelled name after a Create that
+// failed: the provider may have accepted it before the error (a timeout, a
+// cancel). Caller holds cloud.lock, so name is no one else's.
+func reapFailedCreate(p cloud.Provider, name string, price float64, cause error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	msg := fmt.Sprintf("creating %s failed (%s)", name, firstLine(cause))
+	ins, err := p.List(ctx)
+	if err != nil {
+		return fmt.Errorf("%s; sirb could not check that no server %s was left (%s): check your cloud console", msg, name, firstLine(err))
+	}
+	for _, in := range ins {
+		if in.Label != name || in.State == cloud.Gone {
+			continue
+		}
+		if err := p.Delete(ctx, in.ID); err != nil {
+			return fmt.Errorf("%s; deleting its server %s also failed (%s): delete it in your cloud console", msg, in.ID, firstLine(err))
+		}
+		cloud.Record(name, cloud.Gone, price, time.Now())
+		msg += "; the server was deleted"
+	}
+	return errors.New(msg)
+}
+
+// region is where acct creates Machines: the AWS region or Hetzner
+// location, the GCP zone.
+func region(acct config.Cloud) string {
+	switch {
+	case acct.Provider == "gcp":
+		return acct.Zone
+	case acct.Provider == "hetzner" && acct.Region == "":
+		return "nbg1" // the Hetzner adapter's default
+	}
+	// ponytail: an AWS account without a region uses its profile's; a
+	// Machine of it then follows the profile.
+	return acct.Region
+}
+
+// machineAcct is m's account with the region or zone m was created in, so a
+// later edit of the account never loses track of m.
+func machineAcct(acct config.Cloud, m config.Machine) config.Cloud {
+	switch {
+	case m.Region == "":
+	case acct.Provider == "gcp":
+		acct.Zone = m.Region
+	default:
+		acct.Region = m.Region
+	}
+	return acct
 }
 
 // describe is "cx22, nbg1, $0.0083/h", leaving out what is unknown.
@@ -171,7 +225,7 @@ func finishCloud(ctx context.Context, p cloud.Provider, acct config.Cloud, name,
 	if err := cloud.TrustHost(name, in.IP, hostPub); err != nil {
 		return config.Machine{}, err
 	}
-	m := config.Machine{Name: name, SSH: user + "@" + in.IP, Cloud: acct.Name, Instance: in.ID, PriceUSD: in.PriceUSD}
+	m := config.Machine{Name: name, SSH: user + "@" + in.IP, Cloud: acct.Name, Instance: in.ID, PriceUSD: in.PriceUSD, Region: region(acct)}
 	if m.PriceUSD == 0 {
 		m.PriceUSD, _ = p.Price(ctx)
 	}
@@ -179,12 +233,21 @@ func finishCloud(ctx context.Context, p cloud.Provider, acct config.Cloud, name,
 	if err := waitSSH(ctx, remote.Dial(m)); err != nil {
 		return config.Machine{}, err
 	}
+	// cloud-init may still be installing packages (apt locks): wait for it.
+	// 2 is "done, with recoverable errors"; no cloud-init is nothing to wait for.
+	if _, err := remote.Dial(m).RunTimeout(cloudInitWait, nil, "sh", "-c",
+		`command -v cloud-init >/dev/null || exit 0; cloud-init status --wait >/dev/null; s=$?; [ $s -eq 2 ] && exit 0; exit $s`); err != nil {
+		return config.Machine{}, fmt.Errorf("cloud-init did not finish: %w", err)
+	}
 	note("installing the Machine Helper…")
 	if _, err := SetupMachine(m, SetupOpts{Version: HelperVersion, Helper: helperPath, Note: note, Install: cliInstall}); err != nil {
 		return config.Machine{}, err
 	}
 	note("arming idle stop…")
 	if err := armCloud(remote.Dial(m), acct, m); err != nil {
+		return config.Machine{}, err
+	}
+	if err := ctx.Err(); err != nil { // interrupted: clean up, don't keep it
 		return config.Machine{}, err
 	}
 	if err := config.AddMachine(m); err != nil {
@@ -339,7 +402,7 @@ func startCloudLocked(ctx context.Context, m config.Machine, note func(string)) 
 	if !ok {
 		return m, fmt.Errorf("%s: no cloud account named %q; see: sirb cloud ls", m.Name, m.Cloud)
 	}
-	p, err := providerFor(acct)
+	p, err := providerFor(machineAcct(acct, m))
 	if err != nil {
 		return m, err
 	}
