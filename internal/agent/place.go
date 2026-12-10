@@ -233,7 +233,9 @@ func createOrReuse(ctx context.Context, o StartOpts, g config.Global, acct, only
 			name = n
 			note("placed on " + n)
 			if stopped(clouds, n) {
-				return startByName(ctx, g, n, note)
+				m, _ := config.FindMachine(g, n)
+				_, err := startCloudLocked(ctx, m, note)
+				return err
 			}
 			return nil
 		}

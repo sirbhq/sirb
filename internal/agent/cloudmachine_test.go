@@ -31,6 +31,15 @@ type fakeProvider struct {
 	stopped map[string]cloud.State // instances reported stopped/stopping/gone until Start
 	gets    map[string]int         // Get calls per instance
 	started []string
+	listed  []cloud.Instance // what List returns
+	events  []string         // "start <id>", "delete <id>" and what tests add, in order
+}
+
+// event appends to f.events.
+func (f *fakeProvider) event(s string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events = append(f.events, s)
 }
 
 func newFakeProvider() *fakeProvider {
@@ -76,6 +85,7 @@ func (f *fakeProvider) Start(ctx context.Context, id string) error {
 	delete(f.stopped, id)
 	f.insts[id] = cloud.Instance{ID: id, PriceUSD: 0.0416}
 	f.started = append(f.started, id)
+	f.events = append(f.events, "start "+id)
 	return nil
 }
 
@@ -83,13 +93,18 @@ func (f *fakeProvider) Delete(ctx context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deleted = append(f.deleted, id)
+	f.events = append(f.events, "delete "+id)
 	delete(f.insts, id)
 	return nil
 }
 
-func (f *fakeProvider) List(ctx context.Context) ([]cloud.Instance, error) { return nil, nil }
-func (f *fakeProvider) Price(ctx context.Context) (float64, error)         { return 0.0083, nil }
-func (f *fakeProvider) Stops() bool                                        { return false }
+func (f *fakeProvider) List(ctx context.Context) ([]cloud.Instance, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.listed, nil
+}
+func (f *fakeProvider) Price(ctx context.Context) (float64, error) { return 0.0083, nil }
+func (f *fakeProvider) Stops() bool                                { return false }
 
 // hetznerTestToken is the fake Hetzner token CreateCloud arms the helper with.
 const hetznerTestToken = "hz-test-token-5f3a9c"

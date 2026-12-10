@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/sirbhq/sirb/internal/config"
 )
@@ -83,6 +84,7 @@ func hostLines() ([]string, error) {
 	return strings.Split(strings.TrimRight(string(b), "\n"), "\n"), nil
 }
 
+// writeHosts replaces known_hosts atomically: ssh never reads half a file.
 func writeHosts(lines []string) error {
 	if err := os.MkdirAll(sshDir(), 0o700); err != nil {
 		return err
@@ -91,7 +93,44 @@ func writeHosts(lines []string) error {
 	if len(lines) > 0 {
 		s = strings.Join(lines, "\n") + "\n"
 	}
-	return os.WriteFile(knownHosts(), []byte(s), 0o600)
+	tmp, err := os.CreateTemp(sshDir(), ".known_hosts.*.tmp")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.WriteString(s)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), knownHosts())
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+	}
+	return err
+}
+
+// editHosts runs a read-modify-write of known_hosts under
+// ~/.sirb/ssh/known_hosts.lock, so two processes never drop each other's
+// lines.
+func editHosts(edit func([]string) []string) error {
+	if err := os.MkdirAll(sshDir(), 0o700); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(filepath.Join(sshDir(), "known_hosts.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	lines, err := hostLines()
+	if err != nil {
+		return err
+	}
+	return writeHosts(edit(lines))
 }
 
 func without(lines []string, machine string) []string {
@@ -111,21 +150,14 @@ func TrustHost(machine, ip, pub string) error {
 	if len(f) < 2 {
 		return fmt.Errorf("bad host public key")
 	}
-	lines, err := hostLines()
-	if err != nil {
-		return err
-	}
-	lines = append(without(lines, machine), fmt.Sprintf("%s %s %s %s", ip, f[0], f[1], tag(machine)))
-	return writeHosts(lines)
+	return editHosts(func(lines []string) []string {
+		return append(without(lines, machine), fmt.Sprintf("%s %s %s %s", ip, f[0], f[1], tag(machine)))
+	})
 }
 
 // UntrustHost drops machine's line.
 func UntrustHost(machine string) error {
-	lines, err := hostLines()
-	if err != nil {
-		return err
-	}
-	return writeHosts(without(lines, machine))
+	return editHosts(func(lines []string) []string { return without(lines, machine) })
 }
 
 // HostPub reads machine's trusted public key ("type base64") back.

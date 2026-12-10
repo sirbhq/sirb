@@ -86,6 +86,20 @@ func Record(machine string, state State, priceUSD float64, at time.Time) error {
 	return err
 }
 
+// Last is the ledger's last line for machine: its state and since when.
+func Last(machine string) (State, time.Time, bool) {
+	lines, err := readSpend()
+	if err != nil {
+		return "", time.Time{}, false
+	}
+	for i := len(lines) - 1; i >= 0; i-- {
+		if lines[i].Machine == machine {
+			return lines[i].State, lines[i].At, true
+		}
+	}
+	return "", time.Time{}, false
+}
+
 // Today is what Cloud Machines cost within the local calendar day of now:
 // price times running time, summed over every Machine.
 //

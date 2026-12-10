@@ -68,7 +68,12 @@ func machineLoads() []tui.MachineLoad {
 	var out []tui.MachineLoad
 	for _, m := range g.Machines {
 		st, ok := machineCache(m.Name)
-		out = append(out, tui.MachineLoad{Name: m.Name, Max: m.MaxAgents, Reachable: ok, Status: st.Machine})
+		l := tui.MachineLoad{Name: m.Name, Max: m.MaxAgents, Reachable: ok, Status: st.Machine}
+		// What the watcher learned from the provider; never asked from here.
+		if s := agent.CloudState(m.Name); m.Cloud != "" && !ok && s != "running" {
+			l.State = s
+		}
+		out = append(out, l)
 	}
 	return out
 }

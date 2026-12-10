@@ -206,3 +206,20 @@ func TestFleetJSONToday(t *testing.T) {
 		t.Fatalf("today_usd = %v, %v; want 0", v, ok)
 	}
 }
+
+// The Fleet panel shows a Cloud Machine's provider state as the watcher
+// learned it (stopped), never "unreachable", and asks no provider itself.
+func TestMachineLoadsCloudState(t *testing.T) {
+	isolate(t)
+	home := os.Getenv("SIRB_HOME")
+	cfg := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "sirb")
+	os.MkdirAll(cfg, 0o755)
+	os.MkdirAll(filepath.Join(home, "machines"), 0o755)
+	os.WriteFile(filepath.Join(cfg, "config.toml"), []byte("[[clouds]]\nname = \"aws\"\nprovider = \"aws\"\n\n[[machines]]\nname = \"aws-1\"\nssh = \"a@b\"\ncloud = \"aws\"\ninstance = \"i-1\"\n\n[[machines]]\nname = \"owned\"\nssh = \"a@c\"\n"), 0o644)
+	os.WriteFile(filepath.Join(home, "machines", "aws-1.cloud.json"), []byte(`{"state":"stopped"}`), 0o644)
+	os.WriteFile(filepath.Join(home, "machines", "owned.cloud.json"), []byte(`{"state":"stopped"}`), 0o644)
+	ls := machineLoads()
+	if len(ls) != 2 || ls[0].State != "stopped" || ls[0].Reachable || ls[1].State != "" {
+		t.Fatalf("loads %+v", ls)
+	}
+}

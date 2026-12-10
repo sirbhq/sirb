@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,5 +65,24 @@ func TestKeys(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(os.Getenv("SIRB_HOME"), "ssh", "m")); err == nil {
 		t.Fatal("host key on disk")
+	}
+}
+
+// Writers at once (Follower, resume, create) never drop each other's lines.
+func TestTrustHostConcurrent(t *testing.T) {
+	t.Setenv("SIRB_HOME", t.TempDir())
+	done := make(chan error)
+	for i := range 20 {
+		go func() { done <- TrustHost(fmt.Sprintf("m-%d", i), "10.0.0.1", "ssh-ed25519 K") }()
+	}
+	for range 20 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 20 {
+		if _, ok := HostPub(fmt.Sprintf("m-%d", i)); !ok {
+			t.Fatalf("m-%d lost", i)
+		}
 	}
 }

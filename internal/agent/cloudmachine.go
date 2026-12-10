@@ -206,6 +206,13 @@ func armCloud(c remote.Conn, acct config.Cloud, m config.Machine) error {
 	if acct.Provider != "hetzner" {
 		return nil
 	}
+	return armHetzner(c, acct)
+}
+
+// armHetzner hands the helper's watch the Hetzner token it deletes its
+// server with, on ssh stdin: it never reaches the remote disk. A rebooted
+// helper starts unarmed; the Follower arms it again.
+func armHetzner(c remote.Conn, acct config.Cloud) error {
 	tok, err := cloudToken(acct.Name)
 	if err != nil {
 		return fmt.Errorf("cloud %q: no Hetzner token saved: %w", acct.Name, err)
@@ -284,8 +291,22 @@ func cleanupCloud(p cloud.Provider, name, id string, cause error, deleted func()
 
 // StartCloud starts the stopped Cloud Machine m and waits until it answers
 // ssh. A new IP goes into config and known_hosts (the host key on the server
-// is unchanged). It returns m as it now is.
+// is unchanged). It returns m as it now is. It holds cloud.lock, so a
+// CloudSweep never deletes m while it starts; a caller already holding it
+// uses startCloudLocked.
 func StartCloud(ctx context.Context, m config.Machine, note func(string)) (config.Machine, error) {
+	err := withCloudLock(func() error {
+		var err error
+		m, err = startCloudLocked(ctx, m, note)
+		return err
+	})
+	return m, err
+}
+
+// startCloudLocked is StartCloud for a caller holding cloud.lock. Two
+// starts of one Machine both succeed: one already running or starting is
+// not started again, only waited for.
+func startCloudLocked(ctx context.Context, m config.Machine, note func(string)) (config.Machine, error) {
 	if note == nil {
 		note = func(string) {}
 	}
@@ -293,6 +314,11 @@ func StartCloud(ctx context.Context, m config.Machine, note func(string)) (confi
 	if err != nil {
 		return m, err
 	}
+	cur, ok := config.FindMachine(g, m.Name)
+	if !ok || cur.Cloud == "" {
+		return m, fmt.Errorf("%s: %w; run sirb resume to restart its Agents from their Checkpoints", m.Name, errGone)
+	}
+	m = cur
 	acct, ok := config.FindCloud(g, m.Cloud)
 	if !ok {
 		return m, fmt.Errorf("%s: no cloud account named %q; see: sirb cloud ls", m.Name, m.Cloud)
@@ -303,8 +329,9 @@ func StartCloud(ctx context.Context, m config.Machine, note func(string)) (confi
 	}
 	note(fmt.Sprintf("starting %s…", m.Name))
 	// A stopping instance can't be started yet.
+	var in cloud.Instance
 	for begin := time.Now(); ; {
-		in, err := p.Get(ctx, m.Instance)
+		in, err = p.Get(ctx, m.Instance)
 		if err != nil {
 			return m, err
 		}
@@ -315,14 +342,21 @@ func StartCloud(ctx context.Context, m config.Machine, note func(string)) (confi
 			return m, err
 		}
 	}
-	if err := p.Start(ctx, m.Instance); err != nil {
-		return m, fmt.Errorf("starting %s failed (%s)", m.Name, firstLine(err))
+	switch in.State {
+	case cloud.Gone:
+		return m, fmt.Errorf("%s: %w", m.Name, errGone)
+	case cloud.Running, cloud.Starting:
+		// Started already (another sirb new or resume): only wait.
+	default:
+		if err := p.Start(ctx, m.Instance); err != nil {
+			return m, fmt.Errorf("starting %s failed (%s)", m.Name, firstLine(err))
+		}
+		// Billing starts with Start: count the boot minutes too.
+		if err := cloud.Record(m.Name, cloud.Running, m.PriceUSD, time.Now()); err != nil {
+			note("could not write the spend ledger: " + err.Error())
+		}
 	}
-	// Billing starts with Start: count the boot minutes too.
-	if err := cloud.Record(m.Name, cloud.Running, m.PriceUSD, time.Now()); err != nil {
-		note("could not write the spend ledger: " + err.Error())
-	}
-	in, err := waitRunning(ctx, p, m.Instance)
+	in, err = waitRunning(ctx, p, m.Instance)
 	if err != nil {
 		return m, fmt.Errorf("starting %s failed (%s)", m.Name, firstLine(err))
 	}
@@ -348,6 +382,10 @@ func StartCloud(ctx context.Context, m config.Machine, note func(string)) (confi
 	}
 	if err := waitSSH(ctx, remote.Dial(m)); err != nil {
 		return m, fmt.Errorf("starting %s failed (%s)", m.Name, firstLine(err))
+	}
+	// Seen running (a second start skipped the Record above).
+	if err := cloud.Record(m.Name, cloud.Running, m.PriceUSD, time.Now()); err != nil {
+		note("could not write the spend ledger: " + err.Error())
 	}
 	return m, nil
 }

@@ -143,3 +143,18 @@ func TestTodayEdgeCases(t *testing.T) {
 		}
 	}
 }
+
+func TestLast(t *testing.T) {
+	spendEnv(t)
+	if _, _, ok := Last("a"); ok {
+		t.Fatal("empty ledger has a last line")
+	}
+	t0 := time.Unix(1_000_000, 0)
+	Record("a", Running, 1, t0)
+	Record("b", Running, 1, t0)
+	Record("a", Stopped, 1, t0.Add(time.Hour))
+	Record("a", Stopped, 1, t0.Add(2*time.Hour)) // dedup: since stays
+	if st, at, ok := Last("a"); !ok || st != Stopped || !at.Equal(t0.Add(time.Hour)) {
+		t.Fatal(st, at, ok)
+	}
+}
