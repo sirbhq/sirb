@@ -112,6 +112,32 @@ The address is `user@ip`, `user@host:port` for a non-standard port, or a name fr
 - **Dev containers.** On a server only: if the repo has a `.devcontainer` and the server has the devcontainer CLI and Docker, the Agent runs inside the container, as its `remoteUser`. If Claude Code asks there whether to trust the folder, the Agent shows as blocked. On the laptop `.devcontainer` is ignored.
 - **Shell tabs** stay on the laptop. Use `sirb machine ssh homebox` for a tab logged in to the server.
 
+## Cloud Machines
+
+When the laptop and your servers are busy, sirb can run an Agent on a server it creates in your own Hetzner, AWS or Google Cloud account. You pay the provider directly. sirb never creates a Cloud Machine without your yes, unless you set a daily limit.
+
+```
+sirb cloud add hetzner          # asks for an API token
+sirb cloud add aws --profile work
+sirb cloud add gcp --project my-project
+sirb cloud ls
+```
+
+- **Hetzner.** Create a separate project named `sirb` in the Hetzner console and a Read & Write API token in it; sirb deletes only servers in that project that it created. The token goes in your keychain.
+- **AWS and GCP.** sirb runs your own `aws` or `gcloud`, with the profile or project you name, so your login, SSO and MFA keep working. sirb stores no AWS or GCP credentials. Install the CLI and log in first.
+- **Consent.** `sirb new` on a busy laptop asks `Create a Cloud Machine on hetzner (cx22, nbg1, about $0.01/h)? [y/N]` and creates nothing on anything but `y`. Without a terminal it creates nothing. To let sirb create one without asking, set a limit in the global config: `[cloud] daily_limit_usd = 2.00`. A new Machine is created only if today's spend plus an hour of it stays under the limit. The default, 0, always asks.
+- **Placement.** The order is the laptop, your Owned Machines, then an existing Cloud Machine with room (a stopped one is started), then a new one. `sirb new --on <account>` asks for a Cloud Machine on that account.
+- **Idle.** A Cloud Machine with no working or blocked Agent for `idle_minutes` (default 15) shuts itself down, even with the laptop closed. AWS and GCP Machines stop and keep their disk; a stopped Machine is started again by `sirb resume` or `sirb machine start <name>`. Hetzner bills stopped servers, so a Hetzner Machine deletes itself once the laptop has fetched its latest Checkpoints. A stopped AWS or GCP Machine is deleted after `delete_after_hours` (default 24), once its work is fetched. A blocked Agent keeps its Machine up for `blocked_hours` (default 2).
+- **Spend.** `sirb fleet` and the dashboard's Fleet panel show each Cloud Machine's price per hour and today's total. `sirb cloud ls` lists every sirb instance in each account, and flags any that sirb does not track so you can delete it.
+- **Deleting.** `sirb machine rm <name>` deletes a Cloud Machine after fetching its Agents' work, and asks first (`--yes` skips). Nothing outside the instances sirb created is ever touched.
+
+```toml
+[cloud]
+daily_limit_usd = 2.00   # 0 = always ask
+idle_minutes = 15
+delete_after_hours = 24
+```
+
 ## Configuration
 
 Per Workspace, `.sirb.toml` in the repo root (unknown keys are an error):
@@ -128,7 +154,7 @@ allow = ["pnpm test", "pnpm lint", "git commit"]
 
 Each `allow` rule is a command prefix: no `(`, `)`, `*` or `?`.
 
-Global settings live in `~/.config/sirb/config.toml` (or `$XDG_CONFIG_HOME/sirb/config.toml`): your Owned Machines, the thresholds at which a Machine counts as Full (default 80% of memory, disk or CPU) and the Headroom to keep free on the laptop.
+Global settings live in `~/.config/sirb/config.toml` (or `$XDG_CONFIG_HOME/sirb/config.toml`): your Owned Machines, your cloud accounts, the `[cloud]` limits, the thresholds at which a Machine counts as Full (default 80% of memory, disk or CPU) and the Headroom to keep free on the laptop.
 
 Environment variables:
 
@@ -141,7 +167,7 @@ Environment variables:
 
 ## Status
 
-sirb is early. It runs Agents on your laptop and on your own servers over SSH. Cloud Machines come next.
+sirb is early. It runs Agents on your laptop, on your own servers over SSH, and on Cloud Machines in your Hetzner, AWS or Google Cloud account. DigitalOcean and Azure come later.
 
 See [`CHANGELOG.md`](CHANGELOG.md) for what changed in each release.
 
