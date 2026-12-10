@@ -471,16 +471,19 @@ func (m Sidebar) render() ([]string, int, map[int]string) {
 		first := len(b)
 		if !o.Reachable {
 			machines[first] = o.Name
-			what := "unreachable"
+			what, price := "unreachable", o.PerHour
 			if o.State != "" {
 				what = o.State
 			}
-			b = append(b, m.line(o.Name+"  "+styleDim.Render(what), ""))
+			if o.State == "stopped" || o.State == "stopping" {
+				price = "" // a stopped Machine bills only its disk
+			}
+			b = append(b, m.line(o.Name+"  "+styleDim.Render(what), styleDim.Render(price)))
 			continue
 		}
 		if o.Idle != "" {
-			machines[first] = o.Name
-			b = append(b, m.line(o.Name+"  "+styleDim.Render(o.Idle), ""))
+			machines[first], machines[first+1] = o.Name, o.Name
+			b = append(b, m.line(o.Name, styleDim.Render(o.PerHour)), m.line("  "+styleDim.Render(o.Idle), ""))
 			continue
 		}
 		b = append(b, m.fleetBars(o.Name, o.Status)...)

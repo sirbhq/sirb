@@ -22,7 +22,9 @@
    disk  20% ▇▁▁▁▁
    0 agents
  gcp-1  stopped
- aws-1  idle · stops in 6 min
+ hetzner-2  unreachable   $0.02/h
+ aws-1                  $0.0083/h
+   idle · stops in 6 min
  today $0.42
 
  n agent · c shell · a server

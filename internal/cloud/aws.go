@@ -240,6 +240,7 @@ func (a *aws) Create(ctx context.Context, r CreateReq) (Instance, error) {
 	err = a.run(ctx, &out, "ec2", "run-instances",
 		"--image-id", p.Parameter.Value, "--instance-type", a.typ, "--key-name", "sirb", "--security-group-ids", sg,
 		"--instance-initiated-shutdown-behavior", "stop",
+		"--credit-specification", "CpuCredits=standard", // unlimited bills past the hourly price
 		"--block-device-mappings", `[{"DeviceName":"/dev/sda1","Ebs":{"VolumeSize":40,"VolumeType":"gp3","DeleteOnTermination":true}}]`,
 		"--user-data", r.UserData,
 		"--tag-specifications", fmt.Sprintf(`ResourceType=instance,Tags=[{Key=sirb,Value=%s},{Key=Name,Value=%s}]`, r.Name, r.Name))

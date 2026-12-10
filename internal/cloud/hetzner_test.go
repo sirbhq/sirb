@@ -112,6 +112,18 @@ func TestHetznerBadToken(t *testing.T) {
 	}
 }
 
+// 403 is not a bad token (e.g. a resource limit): Hetzner's own message shows.
+func TestHetzner403ShowsMessage(t *testing.T) {
+	h := fake(t, &rec{}, func(w http.ResponseWriter, q *http.Request) {
+		w.WriteHeader(403)
+		io.WriteString(w, `{"error":{"code":"resource_limit_exceeded","message":"server limit reached"}}`)
+	})
+	_, err := h.List(context.Background())
+	if err == nil || err.Error() != "Hetzner: server limit reached" {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func TestHetznerListOnlyLabelled(t *testing.T) {
 	r := &rec{}
 	h := fake(t, r, func(w http.ResponseWriter, q *http.Request) {

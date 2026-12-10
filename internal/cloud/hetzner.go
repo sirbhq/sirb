@@ -58,7 +58,7 @@ func (h *hetzner) do(ctx context.Context, method, path string, in, out any) erro
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	switch {
-	case resp.StatusCode == 401 || resp.StatusCode == 403:
+	case resp.StatusCode == 401:
 		return errors.New("the Hetzner token was refused; check it with `sirb cloud add` or create a new one in the Hetzner console")
 	case resp.StatusCode == 404:
 		return errNotFound

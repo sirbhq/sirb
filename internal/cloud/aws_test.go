@@ -34,7 +34,7 @@ func TestAWSCreateArgs(t *testing.T) {
 	}
 	l := readLog(t, log)
 	for _, w := range []string{
-		"--instance-initiated-shutdown-behavior stop", "Key=sirb,Value=aws-1", "Key=Name,Value=aws-1", "ami-abc123", "--instance-type t3.medium",
+		"--instance-initiated-shutdown-behavior stop", "--credit-specification CpuCredits=standard", "Key=sirb,Value=aws-1", "Key=Name,Value=aws-1", "ami-abc123", "--instance-type t3.medium",
 		"--profile dev", "--region eu-west-1", "--output json", "import-key-pair --key-name sirb",
 		"create-security-group --group-name sirb-ssh", "authorize-security-group-ingress", "sg-9", "gp3",
 	} {
