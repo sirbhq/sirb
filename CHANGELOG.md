@@ -9,19 +9,19 @@ Cloud Machines: when the laptop and your servers are busy, Agents run on a serve
 ### Added
 
 - `sirb cloud add hetzner|aws|gcp` connects a cloud account, `sirb cloud ls` lists what is running in each one, and `sirb cloud rm` disconnects it. Hetzner uses an API token (use a separate project named sirb and a Read & Write token) saved in your keychain. AWS and GCP use your own `aws` or `gcloud` login and profile; sirb stores no AWS or GCP credentials.
-- Placement can create a Cloud Machine when the laptop and every Owned Machine are Full or at their limit. It asks first (`Create a Cloud Machine on hetzner (cx22, nbg1, about $0.01/h)? [y/N]`); nothing is created on anything but yes, and nothing is created without a terminal. `[cloud] daily_limit_usd` in the global config lets sirb create one without asking, up to that much per day; the default, 0, always asks.
+- Placement can create a Cloud Machine when the laptop and every Owned Machine are Full or at their limit. It asks first (`Laptop and servers are busy. Create a Cloud Machine on hetzner (cx22, nbg1, about $0.0083/h)? [y/N]`); nothing is created unless you answer `y` or `yes`, and without a terminal nothing is created unless it fits within `[cloud] daily_limit_usd`. That limit in the global config lets sirb create one without asking, up to that much per day; the default, 0, always asks.
 - A Cloud Machine is reused: the next Agent goes to it while it has room, and a stopped one is started first. `sirb new --on <account>` asks for one.
 - A Cloud Machine shuts itself down when it has had no working or blocked Agent for 15 minutes (`idle_minutes`), even with the laptop closed. AWS and GCP Machines stop and keep their disk; Hetzner bills stopped servers, so a Hetzner Machine deletes itself, but only after the laptop holds its latest Checkpoints. A blocked Agent keeps it up for 2 hours (`blocked_hours`).
 - A stopped AWS or GCP Machine is deleted after 24 hours (`delete_after_hours`), once its work is fetched. Agents on a stopped Machine show as stopped, not lost, and `sirb resume` or `sirb machine start` starts it again.
 - `sirb machine rm` on a Cloud Machine fetches its work, then deletes the server. It asks first and refuses while an Agent there is running.
-- Spend: `sirb fleet` shows today's Cloud Machine total (`today_usd` in `--json`). The dashboard's Fleet panel shows it too, with each running Cloud Machine's price per hour, `idle · stops in N min` while it is Idle, and `stopped` while stopped. `sirb cloud ls` lists every instance with its state and price per hour and flags one sirb does not track, so a forgotten one cannot keep billing unseen.
+- Spend: `sirb fleet` shows today's Cloud Machine total (`today_usd` in `--json`). The dashboard's Fleet panel shows it too, with the price per hour of each running, Idle or unreachable Cloud Machine, `idle · stops in N min` while it is Idle, and `stopped` (no price) while stopped. Prices leave out the public IPv4 address and a stopped Machine's disk (a few cents a day). `sirb cloud ls` lists every instance with its state and price per hour and flags one sirb does not track, so a forgotten one cannot keep billing unseen.
 - Real-cloud smoke tests (`go test -tags cloud ./internal/cloud -run Real`, with `SIRB_REAL_HETZNER`, `SIRB_REAL_AWS` or `SIRB_REAL_GCP`), for developers; each run costs under $0.05.
 
 ### Safe by design
 
 - sirb creates, stops and deletes only Cloud Machines it created itself, labelled `sirb`. Your Owned Machines and the rest of your cloud account are never touched, and it checks again before every delete.
 - Your work is fetched to the laptop before a Cloud Machine is deleted; if the fetch fails, nothing is deleted.
-- The Hetzner token is handed to the Machine Helper once over ssh and never written to the server's disk.
+- The Hetzner token is handed to the Machine Helper over ssh stdin whenever it needs it (after a restart, for example) and never written to the server's disk. AWS and GCP Machines never get a token.
 
 ## [v0.2.1] - 2026-12-04
 

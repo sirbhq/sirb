@@ -3,7 +3,13 @@
 package cloud_test
 
 // Real-cloud smoke tests: they create one Cloud Machine at a real provider,
-// so they cost money (under $0.05 per run) and need your account. Run one:
+// so they cost money (under $0.05 per run) and need your account.
+//
+// !!! STOP ANY LIVE `sirb watch` USING THESE ACCOUNTS BEFORE RUNNING.
+// !!! Cleanup DELETES EVERY NEW sirb INSTANCE IN THE ACCOUNT (any that
+// !!! appeared during the run), not only the one this test made.
+//
+// Run one:
 //
 //	SIRB_REAL_HETZNER=<account> go test -tags cloud ./internal/cloud -run RealHetzner -v
 //	SIRB_REAL_AWS=<profile>     go test -tags cloud ./internal/cloud -run RealAWS -v
