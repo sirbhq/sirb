@@ -124,7 +124,7 @@ func TestMenusOfferMoveAndMachines(t *testing.T) {
 	if m := strings.Join(sidebarMenu("/s", "", rec, 0, 0, false), "\n"); !strings.Contains(m, "Move to laptop") || !strings.Contains(m, "move ws/a --to laptop --popup") || !strings.Contains(m, "Add server") {
 		t.Fatalf("menu = %s", m)
 	}
-	m := strings.Join(machineMenu("/s", "", "box1", 0, 0, false), "\n")
+	m := strings.Join(machineMenu("/s", "", config.Machine{Name: "box1", SSH: "me@h"}, false, 0, 0, false), "\n")
 	for _, w := range []string{"machine ssh box1", "machine limit --prompt box1", "machine rm --prompt box1", "machine add --prompt"} {
 		if !strings.Contains(m, w) {
 			t.Errorf("machine menu lacks %q:\n%s", w, m)

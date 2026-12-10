@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"text/tabwriter"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/sirbhq/sirb/internal/adapter"
@@ -107,9 +109,18 @@ func init() {
 	}
 	rm := &cobra.Command{
 		Use:   "rm <name>",
-		Short: "Remove an Owned Machine from config (nothing on the server is touched)",
+		Short: "Remove an Owned Machine from config (nothing on the server is touched), or delete a Cloud Machine",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if g, err := config.LoadGlobal(); err != nil {
+				return err
+			} else if m, ok := config.FindMachine(g, args[0]); ok && m.Cloud != "" {
+				prompt, _ := cmd.Flags().GetBool("prompt")
+				if prompt {
+					return holdOpen(cmd, false, func() error { return rmCloud(cmd, m) })
+				}
+				return rmCloud(cmd, m)
+			}
 			rm := func() error {
 				if err := machineEmpty(args[0]); err != nil {
 					return err
@@ -132,7 +143,39 @@ func init() {
 			return rm()
 		},
 	}
-	rm.Flags().Bool("prompt", false, "ask first (the dashboard's Remove)")
+	rm.Flags().Bool("prompt", false, "ask first (the dashboard's Remove and Delete now)")
+	rm.Flags().Bool("yes", false, "delete a Cloud Machine without asking")
+	start := &cobra.Command{
+		Use:   "start <name>",
+		Short: "Start a stopped Cloud Machine",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			start := func() error {
+				g, err := config.LoadGlobal()
+				if err != nil {
+					return err
+				}
+				m, ok := config.FindMachine(g, args[0])
+				if !ok {
+					return fmt.Errorf("no machine %q", args[0])
+				}
+				if m.Cloud == "" {
+					return fmt.Errorf("%s is an Owned Machine; sirb does not start it", m.Name)
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+				defer cancel()
+				if _, err := agent.StartCloud(ctx, m, func(s string) { fmt.Fprintln(cmd.ErrOrStderr(), s) }); err != nil {
+					return err
+				}
+				return Print(cmd, "started "+m.Name, map[string]string{"started": m.Name})
+			}
+			if p, _ := cmd.Flags().GetBool("prompt"); p {
+				return holdOpen(cmd, false, start)
+			}
+			return start()
+		},
+	}
+	start.Flags().Bool("prompt", false, "keep errors on screen (the dashboard's Start)")
 	limit := &cobra.Command{
 		Use:   "limit <name> <agents>",
 		Short: "Set the most Agents a Machine runs at once (0: no limit)",
@@ -234,7 +277,7 @@ func init() {
 	sshCmd.Flags().Bool("exec", false, "run ssh in this terminal (used inside the tab)")
 	_ = sshCmd.Flags().MarkHidden("exec")
 	sshCmd.Flags().SetInterspersed(false)
-	machine.AddCommand(add, ls, rm, limit, sshCmd)
+	machine.AddCommand(add, ls, rm, start, limit, sshCmd)
 	root.AddCommand(machine)
 }
 
@@ -277,6 +320,48 @@ func confirmInstall(cmd *cobra.Command, tools []string, line string) bool {
 	ans, err := readLine(cmd, bufio.NewReader(cmd.InOrStdin()), fmt.Sprintf("install %s with %q? [y/N] ", strings.Join(tools, " "), line))
 	cmd.SetOut(out)
 	return err == nil && (ans == "y" || ans == "Y" || ans == "yes")
+}
+
+// rmCloud deletes Cloud Machine m: refused while an Agent there runs; the
+// work of its stopped Agents is fetched first (starting it if needed); then
+// it asks, unless --yes, and deletes the server. Off a terminal, without
+// --yes or --prompt, nothing is deleted.
+func rmCloud(cmd *cobra.Command, m config.Machine) error {
+	yes, _ := cmd.Flags().GetBool("yes")
+	prompt, _ := cmd.Flags().GetBool("prompt")
+	recs, err := agent.List()
+	if err != nil {
+		return err
+	}
+	if err := agent.LiveOn(m.Name, recs); err != nil {
+		return err
+	}
+	if !yes && !prompt && ttyIn(cmd) == nil {
+		return fmt.Errorf("deleting %s and its server needs --yes when there is no terminal to ask", m.Name)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+	note := func(s string) { fmt.Fprintln(cmd.ErrOrStderr(), s) }
+	if !yes {
+		// Fetch before asking: a fetch that fails deletes nothing.
+		if err := agent.FetchCloud(ctx, m, note); err != nil {
+			return err
+		}
+		a, err := readLine(cmd, bufio.NewReader(cmd.InOrStdin()), "Delete "+m.Name+" and its server? [y/N] ")
+		fmt.Fprintln(cmd.OutOrStdout())
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(a, "y") && !strings.EqualFold(a, "yes") {
+			return Print(cmd, "kept "+m.Name, map[string]string{"kept": m.Name})
+		}
+	}
+	// Under one hold of cloud.lock: checks again that nothing runs there and
+	// all is fetched (a quick status when it is), then deletes.
+	if err := agent.FetchThenDeleteCloud(ctx, m, note); err != nil {
+		return err
+	}
+	return Print(cmd, "deleted "+m.Name+" and its server", map[string]string{"deleted": m.Name})
 }
 
 // machineEmpty refuses to forget a Machine that still has Agents: their

@@ -15,6 +15,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/sirbhq/sirb/internal/agent"
+	"github.com/sirbhq/sirb/internal/config"
 	"github.com/sirbhq/sirb/internal/dash"
 	"github.com/sirbhq/sirb/internal/tmux"
 	"github.com/sirbhq/sirb/internal/tui"
@@ -182,7 +183,16 @@ func sidebarActions(tm *tmux.Client) tui.Actions {
 			if err != nil {
 				return err
 			}
-			_, err = tm.Run(machineMenu(sirb, os.Getenv("TMUX_PANE"), name, x, y, tmux.AtLeast(3, 5))...)
+			g, err := config.LoadGlobal()
+			if err != nil {
+				return err
+			}
+			m, ok := config.FindMachine(g, name)
+			if !ok {
+				return fmt.Errorf("no machine %q", name)
+			}
+			stopped := m.Cloud != "" && agent.CloudState(name) == "stopped"
+			_, err = tm.Run(machineMenu(sirb, os.Getenv("TMUX_PANE"), m, stopped, x, y, tmux.AtLeast(3, 5))...)
 			return err
 		},
 		AddMachine: func() error {

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -379,5 +380,54 @@ func TestSidebarCloudAccount(t *testing.T) {
 	}
 	if v := loaded(t, Actions{}).View(); strings.Contains(v, "today") {
 		t.Fatalf("no spend without a cloud account:\n%s", v)
+	}
+}
+
+// TestFleetCloudRows: a running Cloud Machine shows its price per hour by
+// its name, a stopped one its state, an Idle one when it stops; a right
+// click on any of them is a Machine menu.
+func TestFleetCloudRows(t *testing.T) {
+	var menuFor string
+	m := NewSidebar(Actions{MachineMenu: func(name string, x, y int) error { menuFor = name; return nil }})
+	m, _ = step(t, m, tea.WindowSizeMsg{Width: 34, Height: 40})
+	m, _ = step(t, m, dataMsg{recs: fleet(), mach: usage.MachineStatus{Name: "laptop", MemPct: 78, CPUPct: 41, DiskPct: 85},
+		machines: []MachineLoad{
+			{Name: "hetzner-1", Reachable: true, PerHour: "$0.01/h", Status: usage.MachineStatus{MemPct: 31, CPUPct: 12, DiskPct: 20}},
+			{Name: "gcp-1", State: "stopped"},
+			{Name: "aws-1", Reachable: true, Idle: "idle · stops in 6 min", PerHour: "$0.0083/h", Status: usage.MachineStatus{MemPct: 9}},
+		},
+		today: 0.42, todayOK: true})
+	got := m.View()
+	golden := filepath.Join("testdata", "sidebar_cloud_rows.golden")
+	if *update {
+		if err := os.WriteFile(golden, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		t.Fatalf("View() =\n%s\nwant\n%s", got, want)
+	}
+	lines := strings.Split(got, "\n")
+	for _, s := range []string{"$0.01/h", "gcp-1  stopped", "aws-1  idle · stops in 6 min"} {
+		y := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, s) })
+		if y < 0 {
+			t.Fatalf("want %q:\n%s", s, got)
+		}
+		menuFor = ""
+		_, cmd := step(t, m, tea.MouseMsg{X: 2, Y: y, Action: tea.MouseActionPress, Button: tea.MouseButtonRight})
+		if cmd == nil {
+			t.Fatalf("no menu on %q", s)
+		}
+		cmd()
+		if name := strings.Fields(lines[y])[0]; menuFor != name {
+			t.Fatalf("menu for %q on %q", menuFor, lines[y])
+		}
+	}
+	if strings.Contains(got, "$0.0083/h") {
+		t.Fatalf("an Idle Machine's row is one line:\n%s", got)
 	}
 }

@@ -52,6 +52,10 @@ type MachineLoad struct {
 	// State is a Cloud Machine's provider state ("stopped", "starting"); ""
 	// when unknown or not a Cloud Machine.
 	State string
+	// PerHour is a Cloud Machine's price ("$0.01/h"); "" on an Owned Machine.
+	PerHour string
+	// Idle is an Idle Cloud Machine's "idle · stops in 6 min"; "" when busy.
+	Idle string
 }
 
 // Sidebar is the dashboard's left pane: Workspaces with their Agents, and
@@ -474,7 +478,15 @@ func (m Sidebar) render() ([]string, int, map[int]string) {
 			b = append(b, m.line(o.Name+"  "+styleDim.Render(what), ""))
 			continue
 		}
+		if o.Idle != "" {
+			machines[first] = o.Name
+			b = append(b, m.line(o.Name+"  "+styleDim.Render(o.Idle), ""))
+			continue
+		}
 		b = append(b, m.fleetBars(o.Name, o.Status)...)
+		if o.PerHour != "" {
+			b[first] = m.line(o.Name, styleDim.Render(o.PerHour))
+		}
 		n := fmt.Sprintf("%d", count[o.Name])
 		if o.Max > 0 {
 			n += fmt.Sprintf("/%d", o.Max)

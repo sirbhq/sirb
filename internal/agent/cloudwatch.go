@@ -543,7 +543,7 @@ func sweepStopped(ctx context.Context, g config.Global, m config.Machine, now ti
 		}
 		// Always start and fetch first: the status cache may predate work
 		// the helper checkpointed while the laptop was closed.
-		if err := startAndFetch(ctx, m, recs); err != nil {
+		if err := ensureFetched(ctx, g, m, recs, nil); err != nil {
 			if noteOnce("sweep/"+m.Name, now) {
 				_ = send(fmt.Sprintf("%s was not deleted: sirb could not fetch its work (%s)", m.Name, firstLine(err)), "sirb tries again in a day; see: sirb cloud ls")
 			}
@@ -553,11 +553,101 @@ func sweepStopped(ctx context.Context, g config.Global, m config.Machine, now ti
 	})
 }
 
+// holdsWork reports whether Cloud Machine m may hold work the laptop wants:
+// an Agent (not a plain tab) or an Abandoned copy there.
+func holdsWork(m config.Machine, recs []Record) bool {
+	for _, r := range recs {
+		if slices.Contains(r.Abandoned, m.Name) || (r.Machine == m.Name && !r.Plain()) {
+			return true
+		}
+	}
+	return false
+}
+
+// ensureFetched makes sure the laptop holds every Checkpoint and saved
+// conversation on Cloud Machine m before it is deleted (caller holds
+// cloud.lock). Nothing to fetch: nothing is done. Running: a fresh status
+// that shows everything fetched is enough. Otherwise (stopped, or work the
+// laptop lacks) m is started and fetched: a stopped Machine's status cache
+// may predate work its helper checkpointed while the laptop was closed.
+func ensureFetched(ctx context.Context, g config.Global, m config.Machine, recs []Record, note func(string)) error {
+	if !holdsWork(m, recs) {
+		return nil
+	}
+	if in, err := cloudGet(ctx, g, m); err == nil && in.State == cloud.Running {
+		if st, err := pollStatus(m); err == nil && fetched(m, st, recs, true) {
+			return nil
+		}
+	}
+	return startAndFetch(ctx, m, recs, note)
+}
+
+// LiveOn refuses while an Agent or tab on Machine name is not stopped:
+// deleting the Machine would end it.
+func LiveOn(name string, recs []Record) error {
+	for _, r := range recs {
+		if r.Machine == name && r.State != Stopped {
+			return fmt.Errorf("%s still runs %s: stop it (sirb stop %s) or move it (sirb move %s --to laptop) first", name, r.Name, r.ID(), r.ID())
+		}
+	}
+	return nil
+}
+
+// FetchCloud makes sure the laptop holds the work of the stopped Agents on
+// Cloud Machine m, starting it to fetch when needed. It refuses while an
+// Agent there is not stopped.
+func FetchCloud(ctx context.Context, m config.Machine, note func(string)) error {
+	return fetchThen(ctx, m, note, nil)
+}
+
+// FetchThenDeleteCloud is FetchCloud, then DeleteCloud, under one hold of
+// cloud.lock: no Agent starts on m between the fetch and the delete. When
+// the fetch fails nothing is deleted.
+func FetchThenDeleteCloud(ctx context.Context, m config.Machine, note func(string)) error {
+	return fetchThen(ctx, m, note, func(m config.Machine) error { return deleteCloudLocked(ctx, m, note) })
+}
+
+func fetchThen(ctx context.Context, m config.Machine, note func(string), then func(config.Machine) error) error {
+	if m.Cloud == "" {
+		return ownedErr(m)
+	}
+	return withCloudLock(func() error {
+		g, err := config.LoadGlobal()
+		if err != nil {
+			return err
+		}
+		cur, ok := config.FindMachine(g, m.Name)
+		if !ok {
+			return fmt.Errorf("no machine named %q; see: sirb machine ls", m.Name)
+		}
+		if cur.Cloud == "" {
+			return ownedErr(cur)
+		}
+		recs, err := List()
+		if err != nil {
+			return err
+		}
+		if err := LiveOn(cur.Name, recs); err != nil {
+			return err
+		}
+		if err := ensureFetched(ctx, g, cur, recs, note); err != nil {
+			return fmt.Errorf("%s was not deleted: sirb could not fetch its work (%s)", cur.Name, firstLine(err))
+		}
+		if then == nil {
+			return nil
+		}
+		if cur, ok = current(cur.Name); !ok { // started: a new IP
+			return fmt.Errorf("no machine named %q; see: sirb machine ls", m.Name)
+		}
+		return then(cur)
+	})
+}
+
 // startAndFetch starts stopped Machine m (caller holds cloud.lock), fetches
 // every Agent's results and keeps Abandoned copies aside, then checks on a
 // fresh status that the laptop holds every Checkpoint.
-func startAndFetch(ctx context.Context, m config.Machine, recs []Record) error {
-	m, err := startCloudLocked(ctx, m, nil)
+func startAndFetch(ctx context.Context, m config.Machine, recs []Record, note func(string)) error {
+	m, err := startCloudLocked(ctx, m, note)
 	if err != nil {
 		return fmt.Errorf("starting it to fetch its work failed: %w", err)
 	}

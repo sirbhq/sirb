@@ -1,0 +1,28 @@
+ WORKSPACES
+ ▾ shop-api                   ! 1
+ › ! fix-login
+   ▶ refactor
+   · shell · shell
+ ▾ blog                       ▶ 1
+   ▶ shell-2 · claude
+ ▾ website                    ▶ 1
+   ✓ docs · Auth
+   ▶ Fix the login bug
+   ? api-tests-with-a-v… @homebox
+
+ FLEET
+ laptop
+   mem   78% ▇▇▇▇▁
+   cpu   41% ▇▇▁▁▁
+   disk  85% ▇▇▇▇▁
+   6 agents
+ hetzner-1                $0.01/h
+   mem   31% ▇▇▁▁▁
+   cpu   12% ▇▁▁▁▁
+   disk  20% ▇▁▁▁▁
+   0 agents
+ gcp-1  stopped
+ aws-1  idle · stops in 6 min
+ today $0.42
+
+ n agent · c shell · a server

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -73,9 +74,30 @@ func machineLoads() []tui.MachineLoad {
 		if s := agent.CloudState(m.Name); m.Cloud != "" && !ok && s != "running" {
 			l.State = s
 		}
+		if m.Cloud != "" {
+			l.PerHour = perHour(m.PriceUSD)
+			if ok && st.IdleSince != nil {
+				acct, _ := config.FindCloud(g, m.Cloud)
+				l.Idle = idleLine(*st.IdleSince, g.CloudCfg.IdleMinutes, acct.Provider == "hetzner", time.Now())
+			}
+		}
 		out = append(out, l)
 	}
 	return out
+}
+
+// idleLine is an Idle Cloud Machine's "idle · stops in 6 min": its helper
+// stops it (deletes it, on Hetzner) idle_minutes after it became Idle.
+func idleLine(since time.Time, idleMinutes int, deletes bool, now time.Time) string {
+	verb := "stops"
+	if deletes {
+		verb = "deletes"
+	}
+	left := since.Add(time.Duration(idleMinutes) * time.Minute).Sub(now)
+	if left <= 0 {
+		return "idle · " + strings.TrimSuffix(verb, "s") + "ing"
+	}
+	return fmt.Sprintf("idle · %s in %d min", verb, int(math.Ceil(left.Minutes())))
 }
 
 // remoteRow is a remote Agent's Usage from its Machine's cache, matched by ID.
