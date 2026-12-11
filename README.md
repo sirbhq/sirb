@@ -1,12 +1,19 @@
-# sirb
+<p align="center">
+  <a href="https://sirbhq.com">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+      <img src="docs/assets/logo-light.svg" alt="sirb" width="160">
+    </picture>
+  </a>
+</p>
+
+<p align="center"><a href="https://sirbhq.com"><b>sirbhq.com</b></a></p>
 
 [![ci](https://github.com/sirbhq/sirb/actions/workflows/ci.yml/badge.svg)](https://github.com/sirbhq/sirb/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Go Reference](https://pkg.go.dev/badge/github.com/sirbhq/sirb.svg)](https://pkg.go.dev/github.com/sirbhq/sirb)
 
-Website: [sirbhq.com](https://sirbhq.com)
-
-Run many AI coding agents (Claude Code, Codex, Gemini CLI, OpenCode) at once, on your laptop and on your own servers over SSH. Each Agent works on its own task in its own git Worktree inside tmux, and sirb shows which ones need you.
+Run many AI coding agents (Claude Code, Codex, Gemini CLI, OpenCode) at once, on your laptop, on your own servers over SSH, and on Cloud Machines in your own Hetzner, AWS or GCP account. Each Agent works on its own task in its own git Worktree inside tmux, and sirb shows which ones need you.
 
 Terms such as Workspace, Agent, Worktree and Result Branch are defined in [`CONTEXT.md`](CONTEXT.md). The design is in [`docs/design.md`](docs/design.md), the decisions behind it in [`docs/adr/`](docs/adr/).
 
