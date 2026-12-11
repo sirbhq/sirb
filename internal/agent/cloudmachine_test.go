@@ -338,6 +338,33 @@ func TestCreateErrorDeletesAcceptedInstance(t *testing.T) {
 	}
 }
 
+// An instance labelled hetzner-1 that sirb does not track (an orphan, another
+// laptop's) is never reaped: its name is skipped, and a failed Create
+// deletes only what that Create made.
+func TestCreateSkipsAndKeepsListedInstance(t *testing.T) {
+	fp := newFakeProvider()
+	cloudEnv(t, fp)
+	fp.listed = []cloud.Instance{{ID: "7", Name: "hetzner-1", Label: "hetzner-1", State: cloud.Running}}
+	fp.createErr = fmt.Errorf("Hetzner: server name is already used")
+	_, err := CreateCloud(context.Background(), hetznerAcct, func(string) {})
+	if err == nil || !strings.HasPrefix(err.Error(), "creating hetzner-2 failed") {
+		t.Fatal(err)
+	}
+	if !slices.Equal(fp.deleted, []string{"101"}) {
+		t.Fatal("deleted", fp.deleted)
+	}
+	// Even under its very name, an instance listed before Create stays.
+	reapFailedCreate(fp, "hetzner-1", 0, fp.listed[:1], fmt.Errorf("x"))
+	if !slices.Equal(fp.deleted, []string{"101"}) {
+		t.Fatal("reaped a listed instance", fp.deleted)
+	}
+	// A List that fails before Create: nothing is created.
+	fp.listErr = fmt.Errorf("Hetzner: unavailable")
+	if _, err := CreateCloud(context.Background(), hetznerAcct, func(string) {}); err == nil || len(fp.created) != 1 {
+		t.Fatal(err, len(fp.created))
+	}
+}
+
 // Interrupted after setup (Ctrl-C while arming): not added, deleted.
 func TestCreateCancelledLateNotKept(t *testing.T) {
 	fp := newFakeProvider()

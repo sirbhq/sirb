@@ -77,15 +77,19 @@ func CreateCloud(ctx context.Context, acct config.Cloud, note func(string)) (con
 	return m, err
 }
 
-// nextCloudName is the first free <account>-<n>: not in the config, and
-// not the Machine of any Agent record (a forgotten Machine's Agents still
-// name it; a new Machine of that name would take their place).
-func nextCloudName(g config.Global, acct string) (string, error) {
+// nextCloudName is the first free <account>-<n>: not in the config, not
+// the Machine of any Agent record (a forgotten Machine's Agents still name
+// it; a new Machine of that name would take their place), and not the name
+// or label of an instance the provider listed (an orphan, another laptop's).
+func nextCloudName(g config.Global, acct string, listed []cloud.Instance) (string, error) {
 	recs, err := List()
 	if err != nil {
 		return "", err
 	}
 	used := map[string]bool{}
+	for _, in := range listed {
+		used[in.Name], used[in.Label] = true, true
+	}
 	for _, r := range recs {
 		used[r.Machine] = true
 		for _, a := range r.Abandoned {
@@ -109,11 +113,17 @@ func createCloudLocked(ctx context.Context, acct config.Cloud, note func(string)
 	if err != nil {
 		return config.Machine{}, err
 	}
-	name, err := nextCloudName(g, acct.Name)
+	p, err := providerFor(acct)
 	if err != nil {
 		return config.Machine{}, err
 	}
-	p, err := providerFor(acct)
+	// What exists before Create: its names are taken, and a failed Create
+	// reaps only what is not in it. Unlisted, nothing is created.
+	before, err := p.List(ctx)
+	if err != nil {
+		return config.Machine{}, fmt.Errorf("listing %s's instances before creating one failed (%s)", acct.Name, firstLine(err))
+	}
+	name, err := nextCloudName(g, acct.Name, before)
 	if err != nil {
 		return config.Machine{}, err
 	}
@@ -130,7 +140,7 @@ func createCloudLocked(ctx context.Context, acct config.Cloud, note func(string)
 	note(fmt.Sprintf("creating %s (%s)…", name, describe(acct, price)))
 	in, err := p.Create(ctx, cloud.CreateReq{Name: name, UserData: cloud.UserData(hostPriv, hostPub, user), PubKey: clientPub})
 	if err != nil {
-		return config.Machine{}, reapFailedCreate(p, name, price, err)
+		return config.Machine{}, reapFailedCreate(p, name, price, before, err)
 	}
 	// Billing starts at Create, not when the Machine is set up: count the
 	// provisioning minutes too.
@@ -150,10 +160,15 @@ func createCloudLocked(ctx context.Context, acct config.Cloud, note func(string)
 	return m, nil
 }
 
-// reapFailedCreate deletes any instance labelled name after a Create that
-// failed: the provider may have accepted it before the error (a timeout, a
-// cancel). Caller holds cloud.lock, so name is no one else's.
-func reapFailedCreate(p cloud.Provider, name string, price float64, cause error) error {
+// reapFailedCreate deletes any new instance labelled name after a Create
+// that failed: the provider may have accepted it before the error (a
+// timeout, a cancel). Only instances not in before (listed just before
+// Create, under the same cloud.lock hold) are this create's.
+func reapFailedCreate(p cloud.Provider, name string, price float64, before []cloud.Instance, cause error) error {
+	had := map[string]bool{}
+	for _, in := range before {
+		had[in.ID] = true
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	msg := fmt.Sprintf("creating %s failed (%s)", name, firstLine(cause))
@@ -162,7 +177,7 @@ func reapFailedCreate(p cloud.Provider, name string, price float64, cause error)
 		return fmt.Errorf("%s; sirb could not check that no server %s was left (%s): check your cloud console", msg, name, firstLine(err))
 	}
 	for _, in := range ins {
-		if in.Label != name || in.State == cloud.Gone {
+		if in.Label != name || in.State == cloud.Gone || had[in.ID] {
 			continue
 		}
 		if err := p.Delete(ctx, in.ID); err != nil {

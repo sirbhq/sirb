@@ -120,6 +120,10 @@ func cloudLaptop(t *testing.T, cloudTable string, terminal bool) *[]string {
 			fmt.Fprint(w, `{"server_types":[{"name":"cx22","cores":2,"memory":4,"cpu_type":"shared","architecture":"x86","prices":[{"location":"nbg1","price_hourly":{"gross":"0.00754"}}]}]}`)
 			return
 		}
+		if r.Method == "GET" && r.URL.Path == "/servers" { // a List: reads, spends nothing
+			fmt.Fprint(w, `{"servers":[]}`)
+			return
+		}
 		mu.Lock()
 		spends = append(spends, r.Method+" "+r.URL.Path)
 		mu.Unlock()
