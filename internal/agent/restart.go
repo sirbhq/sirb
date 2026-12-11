@@ -54,7 +54,8 @@ func RestartOn(c *tmux.Client, id, on string, warn io.Writer) (err error) {
 	var rec Record
 	if err := update(id, func(cur *Record) func() error {
 		// A stopped server Agent may be moved: restarted on another Machine.
-		if cur.State != Lost && !(cur.State == Stopped && on != "") {
+		// One whose Cloud Machine is gone restarts wherever Restart picks.
+		if cur.State != Lost && !(cur.State == Stopped && (on != "" || cloudGone(cur.Machine))) {
 			return func() error { return fmt.Errorf("%s is %s, not lost", id, cur.State) }
 		}
 		if cur.Restarting != "" && claimLive(cur.Restarting) {

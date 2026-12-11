@@ -82,3 +82,22 @@ func TestTargetWithPort(t *testing.T) {
 		}
 	}
 }
+
+func TestCloudConnArgs(t *testing.T) {
+	t.Setenv("SIRB_HOME", t.TempDir())
+	owned := Dial(config.Machine{Name: "a", SSH: "me@host"}).Args(false, "ls")
+	if strings.Contains(strings.Join(owned, " "), "IdentitiesOnly") {
+		t.Fatalf("owned args changed: %v", owned)
+	}
+	c := Dial(config.Machine{Name: "c", SSH: "ubuntu@1.2.3.4", Cloud: "hz"})
+	j := strings.Join(c.Args(false, "ls"), " ")
+	kh := filepath.Join(config.Home(), "ssh", "known_hosts")
+	for _, w := range []string{"IdentitiesOnly=yes", "UserKnownHostsFile=" + kh, "-i " + filepath.Join(config.Home(), "ssh", "cloud_ed25519")} {
+		if !strings.Contains(j, w) {
+			t.Fatalf("missing %q in %s", w, j)
+		}
+	}
+	if g := c.GitSSH(); !strings.Contains(g, "IdentitiesOnly=yes") {
+		t.Fatal(g)
+	}
+}

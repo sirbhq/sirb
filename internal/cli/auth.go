@@ -127,10 +127,12 @@ func runAuthAdd(cmd *cobra.Command, args []string) error {
 }
 
 // readSecret reads with echo off on a terminal, otherwise one line from stdin.
-func readSecret(cmd *cobra.Command) (string, error) {
+func readSecret(cmd *cobra.Command) (string, error) { return readSecretPrompt(cmd, "Secret: ") }
+
+func readSecretPrompt(cmd *cobra.Command, prompt string) (string, error) {
 	in := cmd.InOrStdin()
 	if f, ok := in.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
-		fmt.Fprint(cmd.ErrOrStderr(), "Secret: ")
+		fmt.Fprint(cmd.ErrOrStderr(), prompt)
 		b, err := term.ReadPassword(int(f.Fd()))
 		fmt.Fprintln(cmd.ErrOrStderr())
 		if err != nil {

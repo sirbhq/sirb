@@ -1,0 +1,24 @@
+ WORKSPACES
+ ▾ shop-api                   ! 1
+ › ! fix-login
+   ▶ refactor
+   · shell · shell
+ ▾ blog                       ▶ 1
+   ▶ shell-2 · claude
+ ▾ website                    ▶ 1
+   ✓ docs · Auth
+   ▶ Fix the login bug
+   ? api-tests-with-a-v… @homebox
+
+ FLEET
+ laptop
+   mem   78% ▇▇▇▇▁
+   cpu   41% ▇▇▁▁▁
+   disk  85% ▇▇▇▇▁
+   6 agents
+ box-1  stopped
+ box-2  starting
+ gcp-1  unreachable
+ today $0.42
+
+ n agent · c shell · a server

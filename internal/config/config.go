@@ -22,9 +22,11 @@ type HeadroomCfg struct {
 }
 
 type Global struct {
-	Full     Thresholds  `toml:"full"`
-	Headroom HeadroomCfg `toml:"headroom"`
-	Machines []Machine   `toml:"machines"`
+	Full     Thresholds    `toml:"full"`
+	Headroom HeadroomCfg   `toml:"headroom"`
+	Machines []Machine     `toml:"machines"`
+	Clouds   []Cloud       `toml:"clouds"`
+	CloudCfg CloudSettings `toml:"cloud"`
 	Sync     struct {
 		MCP []string `toml:"mcp"`
 	} `toml:"sync"`
@@ -78,7 +80,8 @@ func decode(path string, v any) error {
 
 // LoadGlobal returns the global config, or defaults if the file is missing.
 func LoadGlobal() (Global, error) {
-	g := Global{Full: Thresholds{80, 80, 80}, Headroom: HeadroomCfg{MemoryGB: 4}}
+	g := Global{Full: Thresholds{80, 80, 80}, Headroom: HeadroomCfg{MemoryGB: 4},
+		CloudCfg: CloudSettings{IdleMinutes: 15, BlockedHours: 2, DeleteAfterHours: 24}}
 	err := decode(GlobalPath(), &g)
 	return g, err
 }

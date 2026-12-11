@@ -2,11 +2,13 @@ package cli
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/sirbhq/sirb/internal/agent"
+	"github.com/sirbhq/sirb/internal/cloud"
 	"github.com/sirbhq/sirb/internal/config"
 	"github.com/sirbhq/sirb/internal/tui"
 	"github.com/sirbhq/sirb/internal/usage"
@@ -34,6 +36,20 @@ type fleetRow struct {
 	// Reachable is false for an Owned Machine with no status cache or one
 	// older than 60 s.
 	Reachable bool `json:"reachable"`
+	// TodayUSD is today's Cloud Machine spend, on the laptop row, when a
+	// cloud account exists.
+	TodayUSD *float64 `json:"today_usd,omitempty"`
+}
+
+// todaySpend is today's Cloud Machine spend, and whether to show it: only
+// when a cloud account exists.
+func todaySpend() (float64, bool) {
+	g, err := config.LoadGlobal()
+	if err != nil || len(g.Clouds) == 0 {
+		return 0, false
+	}
+	usd, err := cloud.Today(time.Now())
+	return usd, err == nil
 }
 
 const staleAfter = 60 * time.Second
@@ -53,9 +69,35 @@ func machineLoads() []tui.MachineLoad {
 	var out []tui.MachineLoad
 	for _, m := range g.Machines {
 		st, ok := machineCache(m.Name)
-		out = append(out, tui.MachineLoad{Name: m.Name, Max: m.MaxAgents, Reachable: ok, Status: st.Machine})
+		l := tui.MachineLoad{Name: m.Name, Max: m.MaxAgents, Reachable: ok, Status: st.Machine}
+		// What the watcher learned from the provider; never asked from here.
+		if s := agent.CloudState(m.Name); m.Cloud != "" && !ok && s != "running" {
+			l.State = s
+		}
+		if m.Cloud != "" {
+			l.PerHour = perHour(m.PriceUSD)
+			if ok && st.IdleSince != nil {
+				acct, _ := config.FindCloud(g, m.Cloud)
+				l.Idle = idleLine(*st.IdleSince, g.CloudCfg.IdleMinutes, acct.Provider == "hetzner", time.Now())
+			}
+		}
+		out = append(out, l)
 	}
 	return out
+}
+
+// idleLine is an Idle Cloud Machine's "idle · stops in 6 min": its helper
+// stops it (deletes it, on Hetzner) idle_minutes after it became Idle.
+func idleLine(since time.Time, idleMinutes int, deletes bool, now time.Time) string {
+	verb := "stops"
+	if deletes {
+		verb = "deletes"
+	}
+	left := since.Add(time.Duration(idleMinutes) * time.Minute).Sub(now)
+	if left <= 0 {
+		return "idle · " + strings.TrimSuffix(verb, "s") + "ing"
+	}
+	return fmt.Sprintf("idle · %s in %d min", verb, int(math.Ceil(left.Minutes())))
 }
 
 // remoteRow is a remote Agent's Usage from its Machine's cache, matched by ID.
@@ -97,6 +139,10 @@ func runFleet(cmd *cobra.Command, args []string) error {
 	full, why := usage.LocalFull(g)
 	row := fleetRow{Machine: m.Name, Mem: m.MemPct, Disk: m.DiskPct, CPU: m.CPUPct, Agents: n[config.Laptop] + n[""], Full: full, Reason: why, Reachable: true}
 
+	usd, showToday := todaySpend()
+	if showToday {
+		row.TodayUSD = &usd
+	}
 	rows := []fleetRow{row}
 	for _, om := range g.Machines {
 		st, ok := machineCache(om.Name)
@@ -125,5 +171,8 @@ func runFleet(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(tw, "%s\t%.0f%%\t%.0f%%\t%.0f%%\t%s\t%s\n", r.Machine, r.Mem, r.Disk, r.CPU, agents, full)
 	}
 	tw.Flush()
+	if showToday {
+		fmt.Fprintf(&b, "\ntoday $%.2f", usd)
+	}
 	return Print(cmd, strings.TrimRight(b.String(), "\n"), rows)
 }

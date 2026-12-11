@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sirbhq/sirb/internal/cloud"
 	"github.com/sirbhq/sirb/internal/config"
 	"github.com/sirbhq/sirb/internal/gitx"
 	"github.com/sirbhq/sirb/internal/remote"
@@ -38,6 +39,12 @@ type RemoteStatus struct {
 	Machine usage.MachineStatus
 	Agents  []RemoteAgent
 	Version string
+	// Armed: a Hetzner Cloud Machine's watch holds the token it deletes its
+	// server with. A rebooted helper starts unarmed; the laptop arms it again.
+	Armed bool `json:"armed"`
+	// IdleSince is when a Cloud Machine became Idle; nil while busy or on an
+	// Owned Machine.
+	IdleSince *time.Time `json:"idle_since,omitempty"`
 }
 
 const (
@@ -55,10 +62,21 @@ type Follower struct {
 	Fetch func(m config.Machine, r Record) error
 	Rm    func(m config.Machine, id string) error // an Abandoned copy
 	Keep  func(m config.Machine, r Record) error  // fetches an Abandoned copy to the side, before Rm
+	// Cloud Machines only: Ask asks the provider for the instance's state,
+	// Ack tells the helper what the laptop fetched, Arm hands an unarmed
+	// Hetzner helper its token again.
+	Ask func(m config.Machine) (cloud.State, error)
+	Ack func(m config.Machine, id, checkpoint, session string) error
+	Arm func(m config.Machine) error
 
 	polled    map[string]time.Time // last poll per Machine
 	failSince map[string]time.Time // first failed poll since the last answer
 	have      map[string][3]string // per Agent: Branch, Checkpoint, session SHAs last fetched
+	asked     map[string]time.Time // last provider Get per Cloud Machine
+	cloudSt   map[string]cloud.State
+	armedAt   map[string]time.Time // last re-arm per Hetzner Machine
+	acked     map[string][2]string // per Agent: Checkpoint and session SHAs last acked
+	waitedFor map[string]time.Time // per Hetzner Machine: the Idle spell announced
 }
 
 func pollSSH(m config.Machine) (RemoteStatus, error) { return pollWithin(m, pollTimeout) }
@@ -95,17 +113,22 @@ func machineCachePath(name string) string {
 	return filepath.Join(config.Home(), "machines", name+".json")
 }
 
-// writeCache writes the Machine's cache atomically: a temp file, then rename.
+// writeCache writes the Machine's cache atomically.
 func writeCache(name string, mc machineCache) error {
 	b, err := json.Marshal(mc)
 	if err != nil {
 		return err
 	}
-	path := machineCachePath(name)
+	return writeAtomic(machineCachePath(name), b)
+}
+
+// writeAtomic writes path via a temp file and rename, so a reader never
+// sees half of it.
+func writeAtomic(path string, b []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+name+".*.tmp")
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return err
 	}
@@ -138,10 +161,23 @@ func MachineStatus(name string) (RemoteStatus, time.Time, bool) {
 // fetches its results whenever its Branch, Checkpoint or session SHA differs
 // from what was last fetched (a failed fetch is retried next poll), and
 // respawns a dead local attach pane. 60s unanswered, counted from the first failed poll,
-// makes them lost.
+// makes them lost. A Cloud Machine that doesn't answer is looked up at its
+// provider (cloudCheck): stopped makes its Agents stopped, gone forgets it.
+// Each Checkpoint fetched from a Cloud Machine is acked to its helper.
 func (f *Follower) Follow(c *tmux.Client, now time.Time) error {
 	if f.polled == nil {
 		f.polled, f.failSince, f.have = map[string]time.Time{}, map[string]time.Time{}, map[string][3]string{}
+		f.asked, f.cloudSt, f.armedAt = map[string]time.Time{}, map[string]cloud.State{}, map[string]time.Time{}
+		f.acked, f.waitedFor = map[string][2]string{}, map[string]time.Time{}
+	}
+	if f.Ask == nil {
+		f.Ask = askSSH
+	}
+	if f.Ack == nil {
+		f.Ack = ackSSH
+	}
+	if f.Arm == nil {
+		f.Arm = armSSH
 	}
 	if f.Poll == nil {
 		f.Poll = pollSSH
@@ -160,10 +196,13 @@ func (f *Follower) Follow(c *tmux.Client, now time.Time) error {
 		return err
 	}
 	byMachine, abandoned, names := map[string][]Record{}, map[string][]Record{}, map[string]bool{}
+	stopped := map[string][]Record{} // stopped remote Agents: their work is still fetched and acked
 	for _, r := range recs {
 		if r.Remote() && r.State != Stopped && r.PaneID != "" {
 			byMachine[r.Machine] = append(byMachine[r.Machine], r)
 			names[r.Machine] = true
+		} else if r.Remote() && r.State == Stopped && !r.Plain() {
+			stopped[r.Machine] = append(stopped[r.Machine], r)
 		}
 		for _, name := range r.Abandoned {
 			abandoned[name] = append(abandoned[name], r)
@@ -204,8 +243,24 @@ func (f *Follower) Follow(c *tmux.Client, now time.Time) error {
 			}
 			continue
 		}
+		if m.Cloud != "" && len(rs) == 0 && down(f.cloudSt[name]) {
+			// Known stopped: no ssh to it, only the provider, once a minute.
+			handled, err := f.cloudCheck(m, now, false)
+			errs = append(errs, err)
+			if handled {
+				continue
+			}
+		}
 		st, err := f.Poll(m)
 		if err != nil {
+			if m.Cloud != "" {
+				handled, cerr := f.cloudCheck(m, now, len(rs) > 0)
+				errs = append(errs, cerr)
+				if handled {
+					delete(f.failSince, name)
+					continue
+				}
+			}
 			if _, ok := f.failSince[name]; !ok && names[name] {
 				f.failSince[name] = now
 			}
@@ -218,8 +273,22 @@ func (f *Follower) Follow(c *tmux.Client, now time.Time) error {
 		}
 		delete(f.failSince, name)
 		errs = append(errs, writeCache(name, machineCache{st, now}))
+		if m.Cloud != "" {
+			errs = append(errs, f.cloudUp(g, m, st, now))
+		}
+		var acked []string
 		for _, r := range rs {
-			errs = append(errs, f.apply(c, m, r, st, now))
+			errs = append(errs, f.apply(c, m, r, st, &acked))
+		}
+		if m.Cloud != "" {
+			// A stopped Agent's last work is fetched too: until the laptop
+			// has it, its Cloud Machine is not deleted.
+			for _, r := range stopped[name] {
+				if a := remoteAgent(st, r.ID()); a != nil {
+					errs = append(errs, f.sync(m, r, a, &acked))
+				}
+			}
+			f.waited(g, m, st, acked, now)
 		}
 		for _, r := range abandoned[name] {
 			errs = append(errs, f.dropOld(m, r, st))
@@ -256,13 +325,45 @@ func follow(r Record, fn func(*Record) func() error) error {
 	})
 }
 
-func (f *Follower) apply(c *tmux.Client, m config.Machine, r Record, st RemoteStatus, now time.Time) error {
-	var a *RemoteAgent
+// remoteAgent is the Agent id in st, nil when st does not list it.
+func remoteAgent(st RemoteStatus, id string) *RemoteAgent {
 	for i := range st.Agents {
-		if st.Agents[i].ID == r.ID() {
-			a = &st.Agents[i]
+		if st.Agents[i].ID == id {
+			return &st.Agents[i]
 		}
 	}
+	return nil
+}
+
+// sync fetches r's results whenever a's Branch, Checkpoint or session SHA
+// differs from what was last fetched (a failed fetch is retried next poll),
+// and on a Cloud Machine acks what the laptop now holds, adding r's name to
+// acked when it sent one.
+func (f *Follower) sync(m config.Machine, r Record, a *RemoteAgent, acked *[]string) error {
+	have, seen := f.have[r.ID()]
+	if !seen { // first sight: what the laptop already has
+		local, _ := gitx.Refs(r.Root, "refs/heads/"+r.Branch, "refs/sirb/checkpoints/"+r.Name, "refs/sirb/sessions/"+r.Name)
+		have = [3]string{local["refs/heads/"+r.Branch], local["refs/sirb/checkpoints/"+r.Name], local["refs/sirb/sessions/"+r.Name]}
+		f.have[r.ID()] = have
+	}
+	var err error
+	if want := [3]string{a.Head, a.Checkpoint, a.Session}; want != have {
+		if err = f.Fetch(m, r); err == nil {
+			f.have[r.ID()] = want
+		}
+	}
+	if m.Cloud == "" || err != nil {
+		return err
+	}
+	sent, err := f.ack(m, r)
+	if sent {
+		*acked = append(*acked, r.Name)
+	}
+	return err
+}
+
+func (f *Follower) apply(c *tmux.Client, m config.Machine, r Record, st RemoteStatus, acked *[]string) error {
+	a := remoteAgent(st, r.ID())
 	if a == nil {
 		return nil // not on the Machine (yet): nothing to follow
 	}
@@ -277,19 +378,7 @@ func (f *Follower) apply(c *tmux.Client, m config.Machine, r Record, st RemoteSt
 		}
 		return transition(cur, a.State)
 	})
-	have, seen := f.have[r.ID()]
-	if !seen { // first sight: what the laptop already has
-		local, _ := gitx.Refs(r.Root, "refs/heads/"+r.Branch, "refs/sirb/checkpoints/"+r.Name, "refs/sirb/sessions/"+r.Name)
-		have = [3]string{local["refs/heads/"+r.Branch], local["refs/sirb/checkpoints/"+r.Name], local["refs/sirb/sessions/"+r.Name]}
-		f.have[r.ID()] = have
-	}
-	if want := [3]string{a.Head, a.Checkpoint, a.Session}; want != have {
-		ferr := f.Fetch(m, r)
-		if ferr == nil {
-			f.have[r.ID()] = want
-		}
-		err = errors.Join(err, ferr)
-	}
+	err = errors.Join(err, f.sync(m, r, a, acked))
 	if a.State == Stopped {
 		return err
 	}

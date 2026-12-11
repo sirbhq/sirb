@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -347,5 +348,88 @@ func TestSidebarHoldsWhileMenuOpen(t *testing.T) {
 	m, _ = step(t, m, dataMsg{recs: fleet()[:1]})
 	if len(m.recs) != 1 {
 		t.Fatal("still holding after a key")
+	}
+}
+
+// TestSidebarCloudAccount: with a cloud account the Fleet panel shows today's
+// spend and each Cloud Machine's state; without one it shows neither.
+func TestSidebarCloudAccount(t *testing.T) {
+	m := NewSidebar(Actions{})
+	m, _ = step(t, m, tea.WindowSizeMsg{Width: 34, Height: 30})
+	m, _ = step(t, m, dataMsg{recs: fleet(), mach: usage.MachineStatus{Name: "laptop", MemPct: 78, CPUPct: 41, DiskPct: 85},
+		machines: []MachineLoad{{Name: "box-1", State: "stopped"}, {Name: "box-2", State: "starting"}, {Name: "gcp-1"}},
+		today:    0.42, todayOK: true})
+	got := m.View()
+	golden := filepath.Join("testdata", "sidebar_cloud.golden")
+	if *update {
+		if err := os.WriteFile(golden, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		t.Fatalf("View() =\n%s\nwant\n%s", got, want)
+	}
+	for _, s := range []string{"today $0.42", "box-1  stopped", "box-2  starting", "gcp-1  unreachable"} {
+		if !strings.Contains(got, s) {
+			t.Fatalf("want %q:\n%s", s, got)
+		}
+	}
+	if v := loaded(t, Actions{}).View(); strings.Contains(v, "today") {
+		t.Fatalf("no spend without a cloud account:\n%s", v)
+	}
+}
+
+// TestFleetCloudRows: a running, Idle or unreachable Cloud Machine shows its
+// price per hour by its name, a stopped one its state (no price: only its
+// disk bills), an Idle one when it stops; a right click on any of them is a
+// Machine menu.
+func TestFleetCloudRows(t *testing.T) {
+	var menuFor string
+	m := NewSidebar(Actions{MachineMenu: func(name string, x, y int) error { menuFor = name; return nil }})
+	m, _ = step(t, m, tea.WindowSizeMsg{Width: 34, Height: 40})
+	m, _ = step(t, m, dataMsg{recs: fleet(), mach: usage.MachineStatus{Name: "laptop", MemPct: 78, CPUPct: 41, DiskPct: 85},
+		machines: []MachineLoad{
+			{Name: "hetzner-1", Reachable: true, PerHour: "$0.01/h", Status: usage.MachineStatus{MemPct: 31, CPUPct: 12, DiskPct: 20}},
+			{Name: "gcp-1", State: "stopped", PerHour: "$0.03/h"},
+			{Name: "hetzner-2", PerHour: "$0.02/h"},
+			{Name: "aws-1", Reachable: true, Idle: "idle · stops in 6 min", PerHour: "$0.0083/h", Status: usage.MachineStatus{MemPct: 9}},
+		},
+		today: 0.42, todayOK: true})
+	got := m.View()
+	golden := filepath.Join("testdata", "sidebar_cloud_rows.golden")
+	if *update {
+		if err := os.WriteFile(golden, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		t.Fatalf("View() =\n%s\nwant\n%s", got, want)
+	}
+	lines := strings.Split(got, "\n")
+	for _, s := range []string{"$0.01/h", "gcp-1  stopped", "$0.02/h", "$0.0083/h", "idle · stops in 6 min"} {
+		y := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, s) })
+		if y < 0 {
+			t.Fatalf("want %q:\n%s", s, got)
+		}
+		menuFor = ""
+		_, cmd := step(t, m, tea.MouseMsg{X: 2, Y: y, Action: tea.MouseActionPress, Button: tea.MouseButtonRight})
+		if cmd == nil {
+			t.Fatalf("no menu on %q", s)
+		}
+		cmd()
+		if name := strings.Fields(lines[y])[0]; menuFor != name && !(name == "idle" && menuFor == "aws-1") {
+			t.Fatalf("menu for %q on %q", menuFor, lines[y])
+		}
+	}
+	if strings.Contains(got, "$0.03/h") {
+		t.Fatalf("a stopped Machine shows a price:\n%s", got)
 	}
 }

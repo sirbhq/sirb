@@ -73,3 +73,6 @@ func Receive(sock string) (map[string]string, error) {
 	}
 	return env, nil
 }
+
+// SameUID reports whether c's peer runs as this uid.
+func SameUID(c *net.UnixConn) bool { return sameUID(c) }

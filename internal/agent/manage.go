@@ -161,8 +161,12 @@ func Resume(c *tmux.Client, id string) error { return ResumeWarn(c, id, os.Stder
 func ResumeWarn(c *tmux.Client, id string, warn io.Writer) error { return ResumeOn(c, id, "", warn) }
 
 // ResumeOn is ResumeWarn; a lost Agent restarts on Machine on (RestartOn).
-// on is an error for an Agent that is not lost.
+// on is an error for an Agent that is not lost. A stopped Agent whose Cloud
+// Machine is gone restarts from its Checkpoint, placed as a lost one is.
 func ResumeOn(c *tmux.Client, id, on string, warn io.Writer) error {
+	if rec, err := Load(id); err == nil && rec.State == Stopped && rec.Remote() && on == "" && cloudGone(rec.Machine) {
+		return RestartOn(c, id, "", warn)
+	}
 	if rec, err := Load(id); err == nil && rec.State == Lost {
 		return RestartOn(c, id, on, warn)
 	} else if err == nil && on != "" && rec.State == Stopped && rec.Remote() && on != rec.Machine {
@@ -181,12 +185,22 @@ func ResumeOn(c *tmux.Client, id, on string, warn io.Writer) error {
 	} else if err == nil && on != "" && on != rec.Machine {
 		return fmt.Errorf("%s is not lost: --on only picks where a lost Agent restarts, or where a stopped Agent on a server moves", id)
 	}
-	return ResumeWith(c, id, nil)
+	err := resumeWith(c, id, nil, warn)
+	if errors.Is(err, errGone) && on == "" {
+		return RestartOn(c, id, "", warn)
+	}
+	return err
 }
 
 // ResumeWith is Resume with extraEnv added to the window's env (non-secret
 // only, as for Launch).
 func ResumeWith(c *tmux.Client, id string, extraEnv map[string]string) error {
+	return resumeWith(c, id, extraEnv, os.Stderr)
+}
+
+// resumeWith is ResumeWith, writing notes (starting a stopped Cloud
+// Machine first) to warn.
+func resumeWith(c *tmux.Client, id string, extraEnv map[string]string, warn io.Writer) error {
 	rec, err := Load(id)
 	if err != nil {
 		return err
@@ -195,6 +209,10 @@ func ResumeWith(c *tmux.Client, id string, extraEnv map[string]string) error {
 		return fmt.Errorf("%s is %s, not stopped", id, rec.State)
 	}
 	if rec.Remote() {
+		// Its Cloud Machine stopped when Idle: start it, same Worktree.
+		if err := startIfStopped(rec.Machine, func(s string) { fmt.Fprintln(warn, s) }); err != nil {
+			return err
+		}
 		if err := resumeRemote(rec); err != nil {
 			return err
 		}

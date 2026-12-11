@@ -16,9 +16,14 @@ import (
 	"github.com/sirbhq/sirb/internal/config"
 )
 
-type Conn struct{ Name, Target string }
+type Conn struct {
+	Name, Target string
+	Cloud        bool // a cloud Machine: sirb's own key and known_hosts
+}
 
-func Dial(m config.Machine) Conn { return Conn{Name: m.Name, Target: target(m.SSH)} }
+func Dial(m config.Machine) Conn {
+	return Conn{Name: m.Name, Target: target(m.SSH), Cloud: m.Cloud != ""}
+}
 
 var hostPort = regexp.MustCompile(`^([^:/\[\]]+|[^:/]*\[[^\]]+\]):([0-9]{1,5})$`)
 
@@ -47,7 +52,25 @@ func SSHBinary() string {
 	return "ssh"
 }
 
-func opts() []string {
+// cloudOpts pins a cloud Machine to sirb's own key and known_hosts.
+func cloudOpts() []string {
+	d := filepath.Join(config.Home(), "ssh")
+	return []string{
+		"-i", filepath.Join(d, "cloud_ed25519"),
+		"-o", "IdentitiesOnly=yes",
+		"-o", "UserKnownHostsFile=" + filepath.Join(d, "known_hosts"),
+	}
+}
+
+func (c Conn) opts() []string {
+	o := baseOpts()
+	if c.Cloud {
+		o = append(o, cloudOpts()...)
+	}
+	return o
+}
+
+func baseOpts() []string {
 	return []string{
 		"-o", "ControlMaster=auto",
 		"-o", "ControlPath=" + filepath.Join(config.Home(), "ssh", "%C"),
@@ -65,7 +88,7 @@ func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + 
 
 // Args is the full ssh argv. "--" keeps a Target starting with "-" from being an option.
 func (c Conn) Args(tty bool, argv ...string) []string {
-	a := opts()
+	a := c.opts()
 	if tty {
 		a = append(a, "-tt")
 	}
@@ -110,7 +133,7 @@ func (c Conn) RunTimeout(d time.Duration, stdin io.Reader, argv ...string) (stri
 // GitSSH is the GIT_SSH_COMMAND value.
 func (c Conn) GitSSH() string {
 	parts := []string{quote(SSHBinary())}
-	for _, o := range opts() {
+	for _, o := range c.opts() {
 		parts = append(parts, quote(o))
 	}
 	return strings.Join(parts, " ")

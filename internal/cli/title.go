@@ -128,15 +128,26 @@ func popup(sirb, args, w, h string) string {
 	return fmt.Sprintf("display-popup -E -w %s -h %s ", w, h) + menuQuote(shellQuote(sirb)+" "+args, 1)
 }
 
-// machineMenu is the right-click menu on an Owned Machine in the Fleet
-// panel. name is a validated Machine name (lowercase, digits, hyphens).
-func machineMenu(sirb, pane, name string, x, y int, mouse bool) []string {
-	return append(menuAt(pane, x, y, mouse),
-		"Open a shell on "+name, "s", "run-shell "+menuQuote(shellQuote(sirb)+" machine ssh "+name+" >/dev/null", 2),
-		"Agent limit…", "l", popup(sirb, "machine limit --prompt "+name, "72", "6"),
-		"Remove…", "x", popup(sirb, "machine rm --prompt "+name, "72", "6"),
-		"",
-		"Add server", "a", popup(sirb, "machine add --prompt", addW, addH))
+// machineMenu is the right-click menu on a Machine in the Fleet panel. m's
+// name is validated (lowercase, digits, hyphens): safe in a menu. A Cloud
+// Machine gets Start (when stopped) and Delete now instead of an Owned
+// Machine's Agent limit and Remove.
+func machineMenu(sirb, pane string, m config.Machine, stopped bool, x, y int, mouse bool) []string {
+	name := m.Name
+	args := append(menuAt(pane, x, y, mouse),
+		"Open a shell on "+name, "s", "run-shell "+menuQuote(shellQuote(sirb)+" machine ssh "+name+" >/dev/null", 2))
+	if m.Cloud != "" {
+		if stopped {
+			args = append(args, "Start", "t", popup(sirb, "machine start --prompt "+name, "72", "12"))
+		}
+		// A popup is a terminal: machine rm asks there before it deletes.
+		args = append(args, "Delete now…", "d", popup(sirb, "machine rm --prompt "+name, "72", "12"))
+	} else {
+		args = append(args,
+			"Agent limit…", "l", popup(sirb, "machine limit --prompt "+name, "72", "6"),
+			"Remove…", "x", popup(sirb, "machine rm --prompt "+name, "72", "6"))
+	}
+	return append(args, "", "Add server", "a", popup(sirb, "machine add --prompt", addW, addH))
 }
 
 // menuQuote puts s in a double-quoted tmux string for a menu item's command.
