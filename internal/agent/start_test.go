@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -121,6 +122,14 @@ func (e *env) waitCapture(t *testing.T, r Record, want string) string {
 
 func setLogin(t *testing.T, secret string) {
 	t.Helper()
+	// newEnv points HOME at a temp dir, where macOS has no default keychain:
+	// saving there opens a dialog asking where to store "claude". Ask first,
+	// without a dialog, and skip like on a machine with no keychain at all.
+	if runtime.GOOS == "darwin" {
+		if out, err := exec.Command("/usr/bin/security", "default-keychain").CombinedOutput(); err != nil {
+			t.Skipf("no keychain available: %s", strings.TrimSpace(string(out)))
+		}
+	}
 	if err := logins.Set("claude", "CLAUDE_CODE_OAUTH_TOKEN", secret); err != nil {
 		t.Skipf("no keychain available: %v", err)
 	}
