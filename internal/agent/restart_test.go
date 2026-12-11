@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -75,8 +76,11 @@ func lostCLI(t *testing.T, e *env, cli string, session bool) Record {
 	return reload(t, r)
 }
 
+// claudeKey names a Claude Code conversation file the way Claude Code does
+// (and the adapter's claudeDir): every non-alphanumeric character of the
+// Worktree path becomes "-", "_" too, which macOS temp dirs can contain.
 func claudeKey(worktree string) string {
-	return ".claude/projects/" + strings.NewReplacer("/", "-", ".", "-").Replace(worktree) + "/s1.jsonl"
+	return ".claude/projects/" + regexp.MustCompile(`[^A-Za-z0-9]`).ReplaceAllString(worktree, "-") + "/s1.jsonl"
 }
 
 // placeOnSpare makes the laptop Full and spare idle; homebox must not be asked.
