@@ -137,3 +137,60 @@ func TestLoginNotTakenRollsBack(t *testing.T) {
 		t.Fatalf("Worktree survived: %v", err)
 	}
 }
+
+// A watch tick can mark a starting Agent Stopped while its pane still runs.
+// Rm, which rolls back a failed start, must end that pane too.
+func TestRmEndsLivePaneOfStoppedAgent(t *testing.T) {
+	base := setup(t)
+	h := newHelper(t)
+	if _, err := h.Start(StartReq{Workspace: "ws", Name: "a", CLI: "claude", Task: "t", Base: base}); err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.Update("ws/a", func(r *agent.Record) { r.State = agent.Stopped }); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Rm("ws/a"); err != nil {
+		t.Fatal(err)
+	}
+	if hasSession(h.Tmux, "a_ws_a") {
+		out, _ := h.Tmux.Run("list-sessions")
+		t.Fatalf("session survived:\n%s", out)
+	}
+}
+
+// A watch pass must never find the pane gone while the record still says the
+// Agent runs: it would be marked vanished, and restore would resume it.
+func TestStopMarksStoppedBeforeKillingPane(t *testing.T) {
+	base := setup(t)
+	h := newHelper(t)
+	if _, err := h.Start(StartReq{Workspace: "ws", Name: "a", CLI: "claude", Task: "t", Base: base}); err != nil {
+		t.Fatal(err)
+	}
+	real, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A tmux that keeps a copy of the record as it is when kill-pane runs.
+	dir := t.TempDir()
+	seen := filepath.Join(dir, "record")
+	shim := fmt.Sprintf("#!/bin/sh\ncase \" $* \" in *\" kill-pane \"*) cp '%s' '%s';; esac\nexec '%s' \"$@\"\n",
+		config.RecordPath("ws", "a"), seen, real)
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(shim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := h.Stop("ws/a"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatalf("no kill-pane: %v", err)
+	}
+	var r agent.Record
+	if err := json.Unmarshal(b, &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.State != agent.Stopped {
+		t.Fatalf("State at kill-pane = %v, want stopped", r.State)
+	}
+}

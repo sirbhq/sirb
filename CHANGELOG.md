@@ -22,6 +22,9 @@ Cloud Machines: when the laptop and your servers are busy, Agents run on a serve
 - sirb creates, stops and deletes only Cloud Machines it created itself, labelled `sirb`. Your Owned Machines and the rest of your cloud account are never touched, and it checks again before every delete.
 - Your work is fetched to the laptop before a Cloud Machine is deleted; if the fetch fails, nothing is deleted.
 - The Hetzner token is handed to the Machine Helper over ssh stdin whenever it needs it (after a restart, for example) and never written to the server's disk. AWS and GCP Machines never get a token.
+### Fixed
+
+- Stopping or removing a local Agent can no longer race `sirb watch` into resuming it.
 
 ## [v0.2.1] - 2026-12-04
 
