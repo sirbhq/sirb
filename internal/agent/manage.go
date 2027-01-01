@@ -81,7 +81,9 @@ func Stop(c *tmux.Client, id string) error {
 		p, ok := panes[rec.PaneID]
 		pane, hasPane = p, ok && p.Agent == id
 	}
-	if rec.State == Stopped {
+	// A local Agent can be marked Stopped while its pane still runs (a watch
+	// tick that listed panes before this one was tagged). Then stop it below.
+	if rec.State == Stopped && (rec.Remote() || !hasPane || pane.Dead) {
 		if hasPane && pane.Dead {
 			return c.Kill(rec.PaneID)
 		}
@@ -96,6 +98,17 @@ func Stop(c *tmux.Client, id string) error {
 		var procs []int
 		if pid, err := c.PanePID(rec.PaneID); err == nil && !pane.Dead {
 			procs = processTree(pid)
+		}
+		// Marked first: a watch pass that finds the pane gone would otherwise
+		// call the Agent vanished, and restore would resume it.
+		if !rec.Remote() {
+			if err := Update(id, func(r *Record) {
+				r.State = Stopped
+				r.Vanished = false
+				r.UpdatedAt = time.Now()
+			}); err != nil {
+				return err
+			}
 		}
 		if err := c.Kill(rec.PaneID); err != nil {
 			return err
